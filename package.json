@@ -1,0 +1,15 @@
+{
+  "name": "bastion-zero-fps",
+  "version": "1.0.0",
+  "description": "BASTION ZÉRO - FPS 3D complet en solo et coopératif P2P conçu pour GitHub Pages",
+  "type": "module",
+  "scripts": {
+    "sync-vendor": "node ./scripts/sync-vendor.mjs",
+    "dev": "node ./scripts/dev-server.mjs",
+    "verify": "node ./scripts/verify-project.mjs"
+  },
+  "dependencies": {
+    "peerjs": "^1.5.4",
+    "three": "^0.174.0"
+  }
+}

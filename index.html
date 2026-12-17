@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BASTION ZÉRO — ZOMBIES • FPS 3D Solo &amp; Coop</title>
+  <link rel="stylesheet" href="./css/style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three.module.min.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <canvas id="game-canvas"></canvas>
+
+  <!-- OVERLAYS PROJETÉS (Textes dégâts, noms alliés, pings) -->
+  <div id="floating-overlay"></div>
+
+  <!-- HUD EN JEU -->
+  <div id="hud" class="hidden">
+    <div id="nuke-flash"></div>
+    <div id="damage-vignette"></div>
+    <div id="damage-dir"></div>
+
+    <div id="sniper-scope" class="hidden">
+      <div class="scope-ring">
+        <div class="scope-line-h"></div>
+        <div class="scope-line-v"></div>
+        <div class="scope-dot"></div>
+      </div>
+    </div>
+
+    <div id="pointer-lock-banner" class="hidden">
+      Cliquez sur l'arène pour verrouiller la souris (ou glissez / utilisez ← → pour viser, K pour tirer)
+    </div>
+
+    <div class="hud-top-left">
+      <div class="radar-box">
+        <canvas id="minimap" width="176" height="176"></canvas>
+        <div id="sector-label" class="radar-label">COUR DE QUARANTAINE</div>
+        <div id="power-status" class="power-badge off">⚡ COURANT : COUPÉ</div>
+      </div>
+      <div id="squad-hud"></div>
+    </div>
+
+    <div class="hud-top-center">
+      <div id="wave-pill">
+        <span id="round-badge" class="round-num">I</span>
+        <span id="wave-title">MANCHE 1</span>
+        <span class="sep">•</span>
+        <span id="wave-sub">Zombies : 0</span>
+        <button id="btn-skip-intermission" class="mini-btn hidden" title="Entrée">[Entrée] Lancer</button>
+      </div>
+      <div id="objective-bar-wrap" class="hidden">
+        <div class="bar-label" id="objective-label">OBJECTIF</div>
+        <div class="progress-track"><div id="objective-bar-fill" class="progress-fill amber"></div></div>
+      </div>
+      <div id="boss-bar-wrap" class="hidden">
+        <div class="bar-label crimson">PANZER SOLDAT Ω</div>
+        <div class="progress-track"><div id="boss-bar-fill" class="progress-fill crimson"></div></div>
+      </div>
+      <div id="wave-announcement" class="hidden"></div>
+    </div>
+
+    <div class="hud-top-right">
+      <div class="stats-pill">
+        <span id="hud-credits" class="credits-val">500 PTS</span>
+        <span class="sep">|</span>
+        <span id="hud-score">0 SCORE</span>
+        <span class="sep">|</span>
+        <span id="hud-perf">60 FPS</span>
+      </div>
+      <div id="killfeed"></div>
+    </div>
+
+    <div id="crosshair">
+      <div class="ch-line ch-top"></div>
+      <div class="ch-line ch-bottom"></div>
+      <div class="ch-line ch-left"></div>
+      <div class="ch-line ch-right"></div>
+      <div class="ch-dot"></div>
+      <div id="hitmarker" class="hidden"></div>
+    </div>
+
+    <div id="downed-banner" class="hidden">
+      <div class="downed-title">⚠ VOUS ÊTES À TERRE</div>
+      <div id="downed-sub" class="downed-sub">Un coéquipier doit maintenir [E] près de vous</div>
+    </div>
+
+    <div id="interact-prompt" class="hidden">
+      <div id="interact-text">[E] Interagir</div>
+      <div id="interact-bar-wrap" class="progress-track hidden">
+        <div id="interact-bar-fill" class="progress-fill cyan"></div>
+      </div>
+    </div>
+
+    <div id="powerups-bar"></div>
+
+    <div class="hud-bottom-left">
+      <div id="perks-bar"></div>
+      <div class="vital-row">
+        <span class="vital-tag cyan">BOUCLIER</span>
+        <div class="vital-track"><div id="shield-bar" class="vital-fill cyan"></div></div>
+        <span id="shield-val" class="vital-num">100</span>
+      </div>
+      <div class="vital-row">
+        <span class="vital-tag green">SANTÉ</span>
+        <div class="vital-track"><div id="hp-bar" class="vital-fill green"></div></div>
+        <span id="hp-val" class="vital-num">100</span>
+      </div>
+      <div id="injector-badge" class="hidden">💉 AUTO-RÉA ACTIF</div>
+    </div>
+
+    <div class="hud-bottom-right">
+      <div id="reload-bar-wrap" class="hidden">
+        <div class="reload-txt">RECHARGEMENT...</div>
+        <div class="progress-track"><div id="reload-bar-fill" class="progress-fill cyan"></div></div>
+      </div>
+      <div class="weapon-readout">
+        <div>
+          <div id="weapon-name" class="weapon-title">M1911 Tactical</div>
+          <div class="grenade-tag">GRENADES [G] : <span id="grenade-count">2</span> • COUTEAU [V] • PING [F]</div>
+        </div>
+        <div class="ammo-box">
+          <span id="ammo-mag" class="ammo-mag">8</span>
+          <span class="ammo-slash">/</span>
+          <span id="ammo-reserve" class="ammo-res">80</span>
+        </div>
+      </div>
+      <div id="weapon-slots"></div>
+    </div>
+  </div>
+
+  <!-- MENU PRINCIPAL -->
+  <div id="screen-menu" class="screen-overlay">
+    <div class="panel main-panel">
+      <header class="hero-header">
+        <div>
+          <div class="badge-row">
+            <span class="pill crimson">ÉDITION ZOMBIES • STYLE BLACK OPS</span>
+            <span class="pill cyan">SOLO &amp; COOP P2P (2–4 JOUEURS)</span>
+            <span class="pill amber">100% STATIQUE • GITHUB PAGES</span>
+            <span id="best-endless-badge" class="pill">RECORD SURVIE : MANCHE 0</span>
+          </div>
+          <h1>BASTION ZÉRO — ZOMBIES</h1>
+          <p class="subtitle">Complexe 120×120m en 5 secteurs : Courant, Portes, Barricades, Boîte Mystère, Pack-a-Punch, 5 Atouts &amp; 8 Armes 3D détaillées.</p>
+        </div>
+        <div class="header-actions">
+          <button id="btn-open-guide" class="btn ghost">Guide Zombies</button>
+          <button id="btn-open-settings" class="btn ghost">Paramètres</button>
+        </div>
+      </header>
+
+      <div class="profile-bar">
+        <label class="field-inline">
+          <span>INDICATIF :</span>
+          <input id="input-name" type="text" maxlength="16" placeholder="Agent-101" />
+        </label>
+        <div class="field-inline">
+          <span>ARMURE :</span>
+          <div id="color-picker" class="color-swatches"></div>
+        </div>
+      </div>
+
+      <div class="mode-grid">
+        <!-- CARTE SOLO -->
+        <section class="card">
+          <h2>SURVIE SOLO</h2>
+          <p class="card-desc">Affrontez les manches de zombies seul ou appuyé par le Drone Escorte MK-IV.</p>
+          <div class="form-group">
+            <label for="solo-mode">Mode de jeu</label>
+            <select id="solo-mode">
+              <option value="zombies" selected>Survie Zombies (Manches Infinies — BO)</option>
+              <option value="extraction">Opération Extraction (10 Manches + Panzer)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="solo-diff">Difficulté</label>
+            <select id="solo-diff">
+              <option value="recruit">Recrue (0.75x dégâts subis)</option>
+              <option value="veteran" selected>Vétéran (Standard BO)</option>
+              <option value="nightmare">Cauchemar (1.3x PV &amp; dégâts)</option>
+            </select>
+          </div>
+          <label class="checkbox-row">
+            <input type="checkbox" id="chk-bot-ally" checked />
+            <span>Activer le <strong>Drone Escorte IA MK-IV</strong> (tir d'appui + 1 réanimation)</span>
+          </label>
+          <button id="btn-start-solo" class="btn primary full">LANCER LA MANCHE 1</button>
+        </section>
+
+        <!-- CARTE COOP -->
+        <section class="card">
+          <h2>ESCOUADE COOP (2–4 JOUEURS)</h2>
+          <p class="card-desc">Jouez ensemble sans serveur grâce au P2P WebRTC ou en local multi-onglets.</p>
+          <div class="form-group">
+            <label for="coop-transport">Transport réseau</label>
+            <select id="coop-transport">
+              <option value="webrtc">Internet P2P (WebRTC — PeerJS)</option>
+              <option value="local">Local / Hors-ligne (Multi-onglets)</option>
+            </select>
+          </div>
+          <button id="btn-host-coop" class="btn accent full">HÉBERGER UNE ESCOUADE</button>
+          <div class="divider">OU REJOINDRE</div>
+          <div class="join-row">
+            <input id="input-room-code" type="text" maxlength="6" placeholder="CODE (EX: X7K9P2)" />
+            <button id="btn-join-coop" class="btn secondary">REJOINDRE</button>
+          </div>
+          <div id="coop-status" class="status-box">Prêt pour la connexion coopérative.</div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- SALON D'ESCOUADE (LOBBY COOP) -->
+  <div id="screen-lobby" class="screen-overlay hidden">
+    <div class="panel lobby-panel">
+      <div class="lobby-top">
+        <div>
+          <span class="pill cyan" id="lobby-transport-badge">WEBRTC P2P</span>
+          <h2>SALON D'ESCOUADE</h2>
+        </div>
+        <div class="room-code-box">
+          <span class="code-label">CODE :</span>
+          <span id="lobby-code-display" class="code-val">------</span>
+          <button id="btn-copy-invite" class="btn small primary">Copier lien d'invitation</button>
+        </div>
+      </div>
+
+      <div class="lobby-grid">
+        <div class="lobby-col">
+          <h3>AGENTS CONNECTÉS (MAX 4)</h3>
+          <div id="lobby-players" class="players-list"></div>
+
+          <div class="lobby-config" id="lobby-host-config">
+            <div class="form-group">
+              <label for="lobby-mode">Mode</label>
+              <select id="lobby-mode">
+                <option value="zombies" selected>Survie Zombies (Manches Infinies)</option>
+                <option value="extraction">Opération Extraction (10 Manches)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="lobby-diff">Difficulté</label>
+              <select id="lobby-diff">
+                <option value="recruit">Recrue</option>
+                <option value="veteran" selected>Vétéran</option>
+                <option value="nightmare">Cauchemar</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="lobby-col">
+          <h3>RADIO D'ESCOUADE</h3>
+          <div id="lobby-chat-log" class="chat-log"></div>
+          <div class="chat-input-row">
+            <input id="lobby-chat-input" type="text" maxlength="140" placeholder="Message à l'escouade..." />
+            <button id="btn-lobby-chat" class="btn secondary">Envoyer</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="lobby-footer">
+        <button id="btn-lobby-leave" class="btn danger">Quitter le salon</button>
+        <div id="lobby-wait-msg" class="muted">En attente que l'hôte lance l'opération...</div>
+        <button id="btn-lobby-start" class="btn primary hidden">LANCER LA MANCHE 1</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODALE ARMURERIE -->
+  <div id="modal-armory" class="screen-overlay hidden">
+    <div class="panel armory-panel">
+      <div class="modal-header">
+        <div>
+          <h2>STATION D'ARMURERIE</h2>
+          <p class="muted">Équipements tactiques de survie (les Atouts &amp; Pack-a-Punch sont dans les secteurs).</p>
+        </div>
+        <div class="credits-big">POINTS : <span id="armory-credits">500 PTS</span></div>
+      </div>
+      <div id="armory-grid" class="armory-grid"></div>
+      <div class="modal-footer">
+        <span class="muted">Raccourcis : touches [1] à [6] ou clic direct • [E] / [Échap] pour fermer</span>
+        <button id="btn-close-armory" class="btn primary">RETOUR AU COMBAT</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MENU PAUSE -->
+  <div id="modal-pause" class="screen-overlay hidden">
+    <div class="panel small-panel">
+      <h2>OPÉRATION EN PAUSE</h2>
+      <div class="stack-btns">
+        <button id="btn-resume" class="btn primary full">REPRENDRE LE COMBAT</button>
+        <button id="btn-pause-settings" class="btn ghost full">PARAMÈTRES</button>
+        <button id="btn-quit-match" class="btn danger full">QUITTER LA MISSION</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- PARAMÈTRES -->
+  <div id="modal-settings" class="screen-overlay hidden">
+    <div class="panel small-panel">
+      <h2>PARAMÈTRES</h2>
+      <div class="form-group">
+        <label>Sensibilité souris : <span id="val-sens">1.0</span></label>
+        <input id="opt-sens" type="range" min="0.3" max="2.5" step="0.1" value="1.0" />
+      </div>
+      <div class="form-group">
+        <label>Champ de vision (FOV) : <span id="val-fov">78°</span></label>
+        <input id="opt-fov" type="range" min="65" max="105" step="1" value="78" />
+      </div>
+      <div class="form-group">
+        <label>Volume audio : <span id="val-vol">65%</span></label>
+        <input id="opt-vol" type="range" min="0" max="100" step="5" value="65" />
+      </div>
+      <label class="checkbox-row">
+        <input type="checkbox" id="opt-music" checked />
+        <span>Musique d'ambiance Zombies</span>
+      </label>
+      <label class="checkbox-row">
+        <input type="checkbox" id="opt-mute" />
+        <span>Couper tout le son [M]</span>
+      </label>
+      <button id="btn-close-settings" class="btn primary full">ENREGISTRER &amp; FERMER</button>
+    </div>
+  </div>
+
+  <!-- GUIDE CONTRÔLES & ZOMBIES -->
+  <div id="modal-guide" class="screen-overlay hidden">
+    <div class="panel guide-panel">
+      <h2>GUIDE BLACK OPS ZOMBIES &amp; CONTRÔLES</h2>
+      <div class="guide-grid">
+        <div>
+          <h3>DÉPLACEMENT &amp; COMBAT</h3>
+          <ul class="key-list">
+            <li><span>Déplacement (AZERTY / QWERTY)</span><strong>Z Q S D / W A S D</strong></li>
+            <li><span>Sprint / Saut</span><strong>Maj / Espace</strong></li>
+            <li><span>Accroupir / Glissade</span><strong>Ctrl ou C</strong></li>
+            <li><span>Tirer / Viser (ADS)</span><strong>Clic Gauche / Clic Droit</strong></li>
+            <li><span>Recharger / Couteau</span><strong>R / V</strong></li>
+            <li><span>Grenade Frag</span><strong>G</strong></li>
+            <li><span>Armes équipées</span><strong>Touches 1–3 / Molette</strong></li>
+            <li><span>Interagir / Réparer / Acheter</span><strong>E (ou maintenir)</strong></li>
+            <li><span>Ping tactique d'escouade</span><strong>F ou Clic Molette</strong></li>
+            <li><span>Couper le son / Pause</span><strong>M / Échap</strong></li>
+          </ul>
+        </div>
+        <div>
+          <h3>MÉCANIQUES ZOMBIES</h3>
+          <ul class="tips-list">
+            <li><strong>Points :</strong> +10 par balle touchée, +60 kill, +100 headshot, +130 couteau, +10 par planche réparée.</li>
+            <li><strong>Courant (Centrale Ouest) :</strong> Activez l'interrupteur pour alimenter les Atouts et les lumières.</li>
+            <li><strong>Boîte Mystère (Labo Est, 950 pts) :</strong> Obtenez LMG MG-88, Canon Helios Ω ou le <strong>Ray Gun X-935</strong> !</li>
+            <li><strong>Pack-a-Punch (Réacteur Sud, 5000 pts) :</strong> Améliore l'arme équipée (dégâts ×2.1, M1911 → Mustang &amp; Sally explosif).</li>
+            <li><strong>5 Atouts :</strong> Réanimation Rapide (QR), Mastodonte 250 PV (JG), Passe-Passe (SC), Double Coup II (DT), Énergie (SU).</li>
+            <li><strong>Bonus :</strong> Munitions Max, Mort Instantanée, Double Points x2, Bombe Nucléaire, Charpentier.</li>
+          </ul>
+        </div>
+      </div>
+      <button id="btn-close-guide" class="btn primary">COMPRIS</button>
+    </div>
+  </div>
+
+  <!-- ÉCRAN FIN DE MISSION -->
+  <div id="screen-end" class="screen-overlay hidden">
+    <div class="panel small-panel">
+      <h2 id="end-title">PARTIE TERMINÉE</h2>
+      <p id="end-subtitle" class="subtitle"></p>
+      <div id="end-stats" class="end-stats"></div>
+      <div class="stack-btns">
+        <button id="btn-replay" class="btn primary full">REJOUER</button>
+        <button id="btn-end-menu" class="btn ghost full">MENU PRINCIPAL</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./vendor/peerjs.min.js"></script>
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>
