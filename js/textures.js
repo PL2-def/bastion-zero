@@ -1086,4 +1086,87 @@ export class TextureFactory {
       }
     }, 1, 1);
   }
+
+  static createBloodSplatterTexture() {
+    if (TexCache.has('blood_splat')) return TexCache.get('blood_splat');
+    const rnd = mulberry32(9115);
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 256;
+    const ctx = canvas.getContext('2d');
+    const cx = 128;
+    const cy = 128;
+
+    ctx.clearRect(0, 0, 256, 256);
+
+    // Lobes organiques irréguliers de sang artériel sombre
+    for (let i = 0; i < 11; i++) {
+      const a = (i / 11) * Math.PI * 2 + rnd() * 0.4;
+      const dist = i === 0 ? 0 : 12 + rnd() * 32;
+      const r = 22 + rnd() * 30;
+      const lx = cx + Math.cos(a) * dist;
+      const ly = cy + Math.sin(a) * dist;
+      const grad = ctx.createRadialGradient(lx, ly, r * 0.12, lx, ly, r);
+      grad.addColorStop(0, 'rgba(69, 4, 10, 0.96)');
+      grad.addColorStop(0.6, 'rgba(127, 9, 18, 0.90)');
+      grad.addColorStop(0.88, 'rgba(163, 18, 29, 0.62)');
+      grad.addColorStop(1, 'rgba(127, 9, 18, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(lx, ly, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Traînées et projections radiales autour de la flaque
+    for (let i = 0; i < 18; i++) {
+      const a = rnd() * Math.PI * 2;
+      const startR = 30 + rnd() * 20;
+      const endR = startR + 24 + rnd() * 44;
+      const sx = cx + Math.cos(a) * startR;
+      const sy = cy + Math.sin(a) * startR;
+      const ex = cx + Math.cos(a) * endR;
+      const ey = cy + Math.sin(a) * endR;
+      ctx.strokeStyle = rnd() > 0.4 ? 'rgba(130, 8, 16, 0.85)' : 'rgba(163, 18, 29, 0.72)';
+      ctx.lineWidth = 2.5 + rnd() * 5.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(ex, ey);
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(115, 7, 15, 0.88)';
+      ctx.beginPath();
+      ctx.arc(ex + (rnd() - 0.5) * 8, ey + (rnd() - 0.5) * 8, 2.5 + rnd() * 5.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    TexCache.set('blood_splat', tex);
+    return tex;
+  }
+
+  static createRadialGlowTexture() {
+    if (TexCache.has('radial_glow')) return TexCache.get('radial_glow');
+    const canvas = document.createElement('canvas');
+    canvas.width = 128;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d');
+    const grad = ctx.createRadialGradient(64, 64, 2, 64, 64, 64);
+    grad.addColorStop(0, 'rgba(255, 255, 255, 1.0)');
+    grad.addColorStop(0.32, 'rgba(255, 255, 255, 0.52)');
+    grad.addColorStop(0.68, 'rgba(255, 255, 255, 0.14)');
+    grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 128, 128);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    TexCache.set('radial_glow', tex);
+    return tex;
+  }
 }

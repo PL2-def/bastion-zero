@@ -56,11 +56,14 @@ input, select {
 
 .dmg-float {
   position: absolute;
+  left: 0;
+  top: 0;
   transform: translate(-50%, -50%);
   font-weight: 800;
   font-size: 14px;
   text-shadow: 0 2px 6px rgba(0, 0, 0, 0.9);
   pointer-events: none;
+  will-change: transform, opacity;
 }
 
 .dmg-float.dmg-head {
@@ -150,6 +153,23 @@ input, select {
   background: radial-gradient(circle, transparent 52%, rgba(255, 42, 85, 0.55) 100%);
   opacity: 0;
   transition: opacity 0.12s ease-out;
+}
+
+#blood-splatter-overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 4;
+  transition: opacity 0.06s linear;
+  background:
+    radial-gradient(circle at 14% 18%, rgba(150, 8, 18, 0.85) 0%, rgba(92, 4, 10, 0.55) 9%, transparent 21%),
+    radial-gradient(circle at 86% 24%, rgba(150, 8, 18, 0.82) 0%, rgba(92, 4, 10, 0.5) 10%, transparent 24%),
+    radial-gradient(circle at 22% 84%, rgba(135, 6, 14, 0.86) 0%, rgba(82, 4, 8, 0.52) 11%, transparent 26%),
+    radial-gradient(circle at 82% 80%, rgba(150, 8, 18, 0.88) 0%, rgba(92, 4, 10, 0.55) 12%, transparent 27%),
+    radial-gradient(circle at 48% 6%, rgba(120, 6, 14, 0.72) 0%, transparent 18%),
+    radial-gradient(circle at 52% 94%, rgba(120, 6, 14, 0.75) 0%, transparent 18%),
+    radial-gradient(circle, transparent 48%, rgba(92, 4, 10, 0.72) 100%);
 }
 
 #damage-dir {
@@ -1704,4 +1724,152 @@ input[type="text"]:focus, select:focus {
   margin-top: 18px;
   display: flex;
   justify-content: flex-end;
+}
+
+/* ORDRE D'ESCOUADE, MÉDAILLES & TABLEAU TACTIQUE */
+.squad-order-pill {
+  background: rgba(10, 16, 28, 0.86);
+  border: 1px solid rgba(34, 255, 136, 0.45);
+  color: var(--green);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.7px;
+  width: 190px;
+  text-align: center;
+}
+
+#medals-feed {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.medal-toast {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: linear-gradient(135deg, rgba(14, 22, 38, 0.94), rgba(26, 36, 58, 0.88));
+  border: 1px solid #facc15;
+  border-radius: 999px;
+  padding: 6px 16px;
+  box-shadow: 0 0 22px rgba(250, 204, 21, 0.35);
+  animation: medalPop 0.25s ease-out;
+}
+
+.medal-icon {
+  font-size: 18px;
+  line-height: 1;
+}
+
+.medal-title {
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 1px;
+}
+
+.medal-sub {
+  font-size: 11px;
+  font-weight: 700;
+  color: #cbd5e1;
+}
+
+@keyframes medalPop {
+  from { opacity: 0; transform: translateY(-10px) scale(0.88); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+#tactical-scoreboard {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(760px, 92vw);
+  background: rgba(8, 13, 24, 0.94);
+  border: 1px solid rgba(0, 240, 255, 0.45);
+  border-radius: 14px;
+  padding: 20px 24px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.8);
+  z-index: 22;
+}
+
+.sb-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 10px;
+  margin-bottom: 14px;
+}
+
+.sb-title {
+  font-size: 17px;
+  font-weight: 900;
+  letter-spacing: 1px;
+  color: var(--cyan);
+}
+
+.sb-meta {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.sb-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.sb-tile {
+  background: rgba(18, 28, 48, 0.82);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px;
+  text-align: center;
+}
+
+.sb-tile .sv {
+  font-size: 20px;
+  font-weight: 900;
+  color: #fff;
+}
+
+.sb-tile .sl {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.sb-sections {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.sb-box {
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 12px;
+}
+
+.sb-box h4 {
+  margin: 0 0 6px 0;
+  font-size: 11px;
+  letter-spacing: 0.8px;
+  color: var(--amber);
+}
+
+.sb-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: #e2e8f0;
 }

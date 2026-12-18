@@ -22,7 +22,48 @@ export const BO_POINTS = {
   nuke: 400,
   carpenter: 200,
   mysteryBox: 950,
-  packAPunch: 5000
+  fireSaleBox: 100,
+  packAPunch: 5000,
+  rePackAPunch: 2500,
+  teleporter: 500,
+  trap: 1000
+};
+
+export const AMMO_MOD_ORDER = ['cryo', 'arc', 'napalm', 'void'];
+
+export const AMMO_MODS = {
+  cryo: {
+    id: 'cryo',
+    name: 'Cryo-Gel',
+    short: 'CRYO',
+    color: '#38bdf8',
+    int: 0x38bdf8,
+    desc: 'Ralentit les zombies touchés de 45 % pendant 3,5 s.'
+  },
+  arc: {
+    id: 'arc',
+    name: 'Arc Tesla',
+    short: 'ARC',
+    color: '#00f0ff',
+    int: 0x00f0ff,
+    desc: 'Déclenche une chaîne d\'éclairs frappant jusqu\'à 4 cibles proches.'
+  },
+  napalm: {
+    id: 'napalm',
+    name: 'Napalm Ω',
+    short: 'NAPALM',
+    color: '#ff6a00',
+    int: 0xff6a00,
+    desc: 'Enflamme la cible et inflige des brûlures continues pendant 4 s.'
+  },
+  void: {
+    id: 'void',
+    name: 'Vortex 115',
+    short: 'VORTEX',
+    color: '#d946ef',
+    int: 0xd946ef,
+    desc: 'Implosion gravitationnelle qui aspire et écrase les ennemis proches.'
+  }
 };
 
 export const WEAPON_ORDER = ['pistol', 'smg', 'shotgun', 'ar', 'railgun', 'lmg', 'raygun', 'plasma'];
@@ -438,6 +479,26 @@ export const PERKS = {
     color: '#facc15',
     int: 0xfacc15,
     requiresPower: true
+  },
+  deadshot: {
+    id: 'deadshot',
+    name: 'Tir Mortel',
+    abbr: 'DS',
+    desc: '+40 % dégâts Headshot, -45 % dispersion et recul réduit.',
+    cost: 1500,
+    color: '#f43f5e',
+    int: 0xf43f5e,
+    requiresPower: true
+  },
+  electric_cherry: {
+    id: 'electric_cherry',
+    name: 'Décharge 115',
+    abbr: 'EC',
+    desc: 'Onde électrique au rechargement qui étourdit les zombies proches + immunité toxique.',
+    cost: 2000,
+    color: '#38bdf8',
+    int: 0x38bdf8,
+    requiresPower: true
   }
 };
 
@@ -446,7 +507,8 @@ export const POWERUPS = {
   insta_kill: { id: 'insta_kill', label: 'MORT INSTANTANÉE', color: '#00f0ff', int: 0x00f0ff, duration: 30 },
   double_points: { id: 'double_points', label: 'DOUBLE POINTS x2', color: '#ff9d00', int: 0xff9d00, duration: 30 },
   nuke: { id: 'nuke', label: 'BOMBE NUCLÉAIRE', color: '#ffffff', int: 0xfff3b0 },
-  carpenter: { id: 'carpenter', label: 'CHARPENTIER', color: '#38bdf8', int: 0x38bdf8 }
+  carpenter: { id: 'carpenter', label: 'CHARPENTIER', color: '#38bdf8', int: 0x38bdf8 },
+  fire_sale: { id: 'fire_sale', label: 'BRADERIE 115', color: '#22ff88', int: 0x22ff88, duration: 30 }
 };
 
 export const DIFFICULTIES = {
@@ -538,6 +600,14 @@ export const ARMORY_ITEMS = [
     name: 'Injecteur Auto-Réanimation',
     desc: 'Vous relève automatiquement en 3,5 s si vous tombez à terre (1 charge).',
     baseCost: 1500,
+    maxLevel: 1
+  },
+  {
+    id: 'drone',
+    key: '7',
+    name: 'Drone Gardien X-115',
+    desc: 'Déploie un quadricoptère furtif autonome qui tire au laser et vous réanime en urgence.',
+    costs: [3500],
     maxLevel: 1
   }
 ];
@@ -764,5 +834,8 @@ export const DEFAULT_SETTINGS = {
   fov: 78,
   volume: 0.65,
   music: true,
-  muted: false
+  muted: false,
+  graphicsQuality: 'ultra',
+  screenShake: true,
+  goreLevel: 'extreme'
 };

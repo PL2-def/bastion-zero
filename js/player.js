@@ -31,6 +31,7 @@ export class LocalPlayer {
     this.score = 0;
     this.kills = 0;
     this.headshots = 0;
+    this.dismemberments = 0;
     this.shotsFired = 0;
     this.shotsHit = 0;
 
@@ -48,8 +49,18 @@ export class LocalPlayer {
     this.selfReviveTimer = 0;
 
     this.stepTimer = 0;
+    this.trauma = 0;
+    this.landingDip = 0;
+    this.cameraRoll = 0;
+    this.slideTimer = 0;
+    this.slideDir = new THREE.Vector3();
+    this.shakePhase = 0;
     this.onDamageTakenUI = null;
     this.onDowned = null;
+  }
+
+  addTrauma(amount) {
+    this.trauma = Math.min(1.0, this.trauma + amount);
   }
 
   reset(spawnPos = new THREE.Vector3(0, 0, 8)) {
@@ -74,6 +85,7 @@ export class LocalPlayer {
     this.score = 0;
     this.kills = 0;
     this.headshots = 0;
+    this.dismemberments = 0;
     this.shotsFired = 0;
     this.shotsHit = 0;
     this.hasSelfRevive = false;
@@ -86,6 +98,11 @@ export class LocalPlayer {
     this.dead = false;
     this.bleedoutTimer = 25;
     this.selfReviveTimer = 0;
+    this.trauma = 0;
+    this.landingDip = 0;
+    this.cameraRoll = 0;
+    this.slideTimer = 0;
+    this.slideDir.set(0, 0, 0);
   }
 
   addPerk(perkId, isSolo = true) {
@@ -126,9 +143,11 @@ export class LocalPlayer {
     this.shield = Math.min(this.maxShield, shield);
   }
 
-  takeDamage(amount, attackerPos, sound, allowDowned = true) {
+  takeDamage(amount, attackerPos, sound, allowDowned = true, damageType = 'physical') {
     if (this.dead || this.downed) return;
+    if (damageType === 'toxic' && this.perks.has('electric_cherry')) return;
     this.timeSinceDamage = 0;
+    this.addTrauma(Math.min(0.65, amount / 58));
 
     const prevShield = this.shield;
     let remaining = amount;
@@ -215,13 +234,23 @@ export class LocalPlayer {
 
     const wantsCrouch = input.isDown('ControlLeft') || input.isDown('ControlRight') || input.isDown('KeyC');
     const wasCrouching = this.crouching;
+    const wasOnGround = this.onGround;
     this.crouching = wantsCrouch && !this.downed;
     this.sprinting = !this.downed && !this.crouching && moveF > 0 && (input.isDown('ShiftLeft') || input.isDown('ShiftRight'));
 
-    if (!wasCrouching && this.crouching && this.onGround && Math.hypot(this.vel.x, this.vel.z) > 8.0) {
-      const horiz = new THREE.Vector3(this.vel.x, 0, this.vel.z).normalize();
-      this.vel.x += horiz.x * 4.5;
-      this.vel.z += horiz.z * 4.5;
+    this.trauma = Math.max(0, this.trauma - dt * 1.85);
+    this.landingDip *= Math.max(0, 1 - dt * 12);
+    this.shakePhase += dt * 42;
+
+    if (!wasCrouching && this.crouching && this.onGround && Math.hypot(this.vel.x, this.vel.z) > 7.4 && this.slideTimer <= 0) {
+      this.slideTimer = 0.62;
+      this.slideDir.set(this.vel.x, 0, this.vel.z).normalize();
+      sound?.playSlide?.();
+    }
+    if (!this.crouching || this.downed || !this.onGround) {
+      if (this.slideTimer > 0 && (!this.crouching || this.downed)) {
+        this.slideTimer = 0;
+      }
     }
 
     const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
@@ -234,25 +263,36 @@ export class LocalPlayer {
     const staminMult = this.perks.has('stamin_up') ? 1.22 : 1.0;
     let maxSpeed = 7.6 * staminMult;
     if (this.downed) maxSpeed = 2.1;
+    else if (this.slideTimer > 0) maxSpeed = 13.5 * staminMult;
     else if (this.crouching) maxSpeed = 4.4 * staminMult;
     else if (this.sprinting) maxSpeed = 10.9 * staminMult;
 
-    const accel = this.onGround ? 14.0 : 4.5;
-    const friction = this.onGround ? 10.0 : 1.5;
+    if (this.slideTimer > 0) {
+      this.slideTimer = Math.max(0, this.slideTimer - dt);
+      const slideSpd = 13.5 * staminMult * (0.52 + 0.48 * (this.slideTimer / 0.62));
+      this.vel.x = this.slideDir.x * slideSpd;
+      this.vel.z = this.slideDir.z * slideSpd;
+    } else {
+      const accel = this.onGround ? 14.0 : 4.5;
+      const friction = this.onGround ? 10.0 : 1.5;
 
-    this.vel.x -= this.vel.x * Math.min(1, friction * dt);
-    this.vel.z -= this.vel.z * Math.min(1, friction * dt);
-    this.vel.x += wishDir.x * maxSpeed * accel * dt * 0.45;
-    this.vel.z += wishDir.z * maxSpeed * accel * dt * 0.45;
+      this.vel.x -= this.vel.x * Math.min(1, friction * dt);
+      this.vel.z -= this.vel.z * Math.min(1, friction * dt);
+      this.vel.x += wishDir.x * maxSpeed * accel * dt * 0.45;
+      this.vel.z += wishDir.z * maxSpeed * accel * dt * 0.45;
 
-    const horizSpeed = Math.hypot(this.vel.x, this.vel.z);
-    if (horizSpeed > maxSpeed && !this.crouching) {
-      const scale = maxSpeed / horizSpeed;
-      this.vel.x *= scale;
-      this.vel.z *= scale;
+      const horizSpeedPre = Math.hypot(this.vel.x, this.vel.z);
+      if (horizSpeedPre > maxSpeed && !this.crouching) {
+        const scale = maxSpeed / horizSpeedPre;
+        this.vel.x *= scale;
+        this.vel.z *= scale;
+      }
     }
 
+    const horizSpeed = Math.hypot(this.vel.x, this.vel.z);
+
     if (!this.downed && this.onGround && input.consumePress('Space')) {
+      this.slideTimer = 0;
       this.vel.y = 8.4;
       this.onGround = false;
       sound?.playStep();
@@ -265,17 +305,23 @@ export class LocalPlayer {
     const bodyHeight = this.crouching ? this.crouchHeight : this.standHeight;
     map.resolveHorizontalCollision(this.pos, this.radius, this.pos.y, bodyHeight, false);
 
+    const preLandVelY = this.vel.y;
     this.pos.y += this.vel.y * dt;
     const floorY = map.getFloorHeight(this.pos.x, this.pos.z, this.pos.y);
     if (this.pos.y <= floorY) {
       this.pos.y = floorY;
       this.vel.y = 0;
       this.onGround = true;
+      if (!wasOnGround && preLandVelY < -4.0) {
+        this.landingDip = Math.min(0.24, Math.abs(preLandVelY) * 0.012);
+        this.addTrauma(Math.min(0.26, Math.abs(preLandVelY) * 0.012));
+        sound?.playLand?.();
+      }
     } else if (this.pos.y - floorY > 0.12) {
       this.onGround = false;
     }
 
-    if (this.onGround && !this.downed && horizSpeed > 1.8) {
+    if (this.onGround && !this.downed && this.slideTimer <= 0 && horizSpeed > 1.8) {
       this.stepTimer -= dt * (this.sprinting ? 1.4 : 1.0);
       if (this.stepTimer <= 0) {
         sound?.playStep();
@@ -286,10 +332,23 @@ export class LocalPlayer {
     const targetEye = this.downed ? this.eyeDowned : (this.crouching ? this.eyeCrouch : this.eyeStand);
     this.currentEyeHeight += (targetEye - this.currentEyeHeight) * Math.min(1, dt * 14);
 
-    camera.position.set(this.pos.x, this.pos.y + this.currentEyeHeight, this.pos.z);
+    const targetRoll = (this.slideTimer > 0 ? 0.055 : 0) - moveR * 0.018;
+    this.cameraRoll += (targetRoll - this.cameraRoll) * Math.min(1, dt * 12);
+
+    let shakePitch = 0;
+    let shakeYaw = 0;
+    let shakeRoll = 0;
+    if (input.settings.screenShake !== false && this.trauma > 0.001) {
+      const s = this.trauma * this.trauma;
+      shakePitch = Math.sin(this.shakePhase) * 0.028 * s;
+      shakeYaw = Math.cos(this.shakePhase * 1.17) * 0.022 * s;
+      shakeRoll = Math.sin(this.shakePhase * 0.83) * 0.032 * s;
+    }
+
+    camera.position.set(this.pos.x, this.pos.y + this.currentEyeHeight - this.landingDip, this.pos.z);
     camera.rotation.order = 'YXZ';
-    camera.rotation.y = this.yaw;
-    camera.rotation.x = this.pitch;
-    camera.rotation.z = 0;
+    camera.rotation.y = this.yaw + shakeYaw;
+    camera.rotation.x = this.pitch + shakePitch;
+    camera.rotation.z = this.cameraRoll + shakeRoll;
   }
 }

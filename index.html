@@ -8,7 +8,8 @@
   <script type="importmap">
     {
       "imports": {
-        "three": "./vendor/three.module.min.js"
+        "three": "./vendor/three.module.min.js",
+        "three/addons/": "./vendor/addons/"
       }
     }
   </script>
@@ -23,6 +24,7 @@
   <div id="hud" class="hidden">
     <div id="nuke-flash"></div>
     <div id="damage-vignette"></div>
+    <div id="blood-splatter-overlay"></div>
     <div id="damage-dir"></div>
 
     <div id="sniper-scope" class="hidden">
@@ -43,6 +45,7 @@
         <div id="sector-label" class="radar-label">ESPLANADE DU COMMANDEMENT</div>
         <div id="power-status" class="power-badge off">⚡ COURANT : COUPÉ</div>
       </div>
+      <div id="squad-order-pill" class="squad-order-pill hidden">ORDRE [T] : <span id="squad-order-label">ESCORTE</span></div>
       <div id="squad-hud"></div>
     </div>
 
@@ -63,6 +66,7 @@
         <div class="progress-track"><div id="boss-bar-fill" class="progress-fill crimson"></div></div>
       </div>
       <div id="wave-announcement" class="hidden"></div>
+      <div id="medals-feed"></div>
     </div>
 
     <div class="hud-top-right">
@@ -133,6 +137,8 @@
       </div>
       <div id="weapon-slots"></div>
     </div>
+
+    <div id="tactical-scoreboard" class="hidden"></div>
   </div>
 
   <!-- MENU PRINCIPAL -->
@@ -327,7 +333,7 @@
       </div>
       <div id="armory-grid" class="armory-grid"></div>
       <div class="modal-footer">
-        <span class="muted">Raccourcis : touches [1] à [6] ou clic direct • [E] / [Échap] pour fermer</span>
+        <span class="muted">Raccourcis : touches [1] à [7] ou clic direct • [E] / [Échap] pour fermer</span>
         <button id="btn-close-armory" class="btn primary">RETOUR AU COMBAT</button>
       </div>
     </div>
@@ -385,6 +391,30 @@
             <label class="checkbox-row">
               <input type="checkbox" id="opt-mute" />
               <span>Couper tout le son <kbd class="keycap mini">M</kbd></span>
+            </label>
+          </div>
+
+          <div class="settings-card">
+            <h3>GRAPHISMES &amp; IMMERSION</h3>
+            <div class="form-group">
+              <label for="opt-quality">Qualité de rendu</label>
+              <select id="opt-quality">
+                <option value="ultra" selected>Ultra (Bloom HDR + PBR + Ombres HD)</option>
+                <option value="high">Élevée (PBR + Ombres)</option>
+                <option value="low">Performance (60+ FPS Max)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="opt-gore">Gore &amp; Démembrement</label>
+              <select id="opt-gore">
+                <option value="extreme" selected>Extrême (Démembrement + Viscères + Flaques)</option>
+                <option value="moderate">Modéré (Impacts sanguins)</option>
+                <option value="off">Réduit (Étincelles tactiques)</option>
+              </select>
+            </div>
+            <label class="checkbox-row">
+              <input type="checkbox" id="opt-shake" checked />
+              <span>Secousses caméra &amp; impacts dynamiques</span>
             </label>
           </div>
         </div>
@@ -487,6 +517,14 @@
                 <span class="bind-keys"><kbd class="keycap">F</kbd><span class="key-or">ou</span><span class="mouse-badge">Clic Molette</span></span>
               </div>
               <div class="bind-row">
+                <span class="bind-action">Ordre Escouade PNJ</span>
+                <span class="bind-keys"><kbd class="keycap accent">T</kbd></span>
+              </div>
+              <div class="bind-row">
+                <span class="bind-action">Tableau Tactique</span>
+                <span class="bind-keys"><kbd class="keycap wide">TAB</kbd></span>
+              </div>
+              <div class="bind-row">
                 <span class="bind-action">Lancer la manche suivante</span>
                 <span class="bind-keys"><kbd class="keycap wide">ENTRÉE</kbd></span>
               </div>
@@ -525,11 +563,11 @@
           </ul>
         </div>
         <div>
-          <h3>POSTE RADIO &amp; SURVIE</h3>
+          <h3>POSTE RADIO, CONTRATS &amp; SURVIE</h3>
           <ul class="tips-list">
-            <li><strong>10 Mercenaires PNJ 3D :</strong> Ouvrez un Poste Radio 📻 (<kbd class="keycap mini">E</kbd>) pour recruter jusqu'à 3 alliés simultanés.</li>
-            <li><strong>Carlos Gambinos ★ (7500 pts) :</strong> Le Parrain ultime — 1400 PV, MG-88 Pack-a-Punch explosive, aura <strong>+25 % dégâts</strong> et réanimation en 1,1 s !</li>
-            <li><strong>5 Atouts (Perk-a-Cola) :</strong> Réanimation Rapide, Mastodonte (250 PV), Passe-Passe, Double Coup II et Énergie.</li>
+            <li><strong>10 Mercenaires PNJ &amp; Drone [7] :</strong> Ouvrez un Poste Radio 📻 (<kbd class="keycap mini">E</kbd>) pour recruter jusqu'à 3 alliés dont <strong>Carlos Gambinos ★</strong>, et pilotez leurs ordres avec <kbd class="keycap mini">T</kbd>.</li>
+            <li><strong>7 Atouts &amp; Pack-a-Punch II :</strong> Tir Mortel, Décharge 115, Mastodonte, Passe-Passe, Double Coup II, Énergie &amp; Réa Rapide. Re-Pack-a-Punch (2500 pts) applique un Mod Élémentaire ★★ !</li>
+            <li><strong>Téléporteurs, Pièges &amp; Contrats :</strong> Utilisez les 4 Téléporteurs 115 (500 pts), activez les pièges Tesla/Laser (1000 pts) et sécurisez les Relais Radio pour gagner +1500 PTS et des Braderies 115.</li>
             <li><strong>Salles Coop :</strong> Créez une salle nommée dans le menu principal pour que vos amis la rejoignent en 1 clic dans la liste.</li>
           </ul>
         </div>

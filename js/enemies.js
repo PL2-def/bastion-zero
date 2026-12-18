@@ -1,6 +1,30 @@
 import * as THREE from 'three';
 import { ENEMY_TYPES, DIFFICULTIES, GAME_MODES } from './config.js';
-import { buildEnemyModel, animateEnemyModel } from './models-enemies.js';
+import { buildEnemyModel, animateEnemyModel, HIT_FLASH_MAT } from './models-enemies.js';
+
+const _v1 = new THREE.Vector3();
+const _v2 = new THREE.Vector3();
+const _v3 = new THREE.Vector3();
+const _v4 = new THREE.Vector3();
+const _upAxis = new THREE.Vector3(0, 1, 0);
+
+const _enemyProjGeo = new THREE.SphereGeometry(0.16, 8, 8);
+const _bossProjGeo = new THREE.SphereGeometry(0.24, 8, 8);
+const _projMatCache = new Map();
+function getProjMat(colorHex) {
+  if (!_projMatCache.has(colorHex)) {
+    _projMatCache.set(colorHex, new THREE.MeshBasicMaterial({ color: colorHex }));
+  }
+  return _projMatCache.get(colorHex);
+}
+
+const ZONE_BITS = {
+  head: 1,
+  armL: 2,
+  armR: 4,
+  legL: 8,
+  legR: 16
+};
 
 export class EnemyManager {
   constructor(scene) {
@@ -13,18 +37,28 @@ export class EnemyManager {
     this.mode = 'zombies';
     this.difficulty = DIFFICULTIES.veteran;
     this.playerCount = 1;
+    this.goreLevel = 'extreme';
 
     this.wave = 0;
     this.isSpecialWave = false;
     this.phase = 'IDLE'; // IDLE | INTERMISSION | ACTIVE | VICTORY | DEFEAT
     this.intermissionTimer = 0;
     this.spawnQueue = [];
+    this.dyingEnemies = [];
     this.spawnTimer = 0;
     this.totalWaveEnemies = 0;
     this.powerupsDroppedThisRound = 0;
     this.elapsed = 0;
 
+    this._cachedHitMeshes = [];
+    this._hitMeshesDirty = true;
+    this._projRaycaster = new THREE.Raycaster();
+
     this.onWaveEvent = null;
+  }
+
+  setGoreLevel(level) {
+    this.goreLevel = level || 'extreme';
   }
 
   clear() {
@@ -38,7 +72,14 @@ export class EnemyManager {
     }
     this.projectiles.clear();
 
+    for (const d of this.dyingEnemies) {
+      this.scene.remove(d.group);
+    }
+    this.dyingEnemies.length = 0;
+
     this.spawnQueue.length = 0;
+    this._cachedHitMeshes.length = 0;
+    this._hitMeshesDirty = true;
     this.wave = 0;
     this.isSpecialWave = false;
     this.phase = 'IDLE';
@@ -62,13 +103,18 @@ export class EnemyManager {
   }
 
   getHitMeshes() {
-    const out = [];
-    for (const e of this.enemies.values()) {
-      if (!e.dead && e.hitMeshes) {
-        out.push(...e.hitMeshes);
+    if (this._hitMeshesDirty) {
+      this._cachedHitMeshes.length = 0;
+      for (const e of this.enemies.values()) {
+        if (e.dead || !e.hitMeshes) continue;
+        for (let i = 0; i < e.hitMeshes.length; i++) {
+          const hb = e.hitMeshes[i];
+          if (!hb.userData.disabled) this._cachedHitMeshes.push(hb);
+        }
       }
+      this._hitMeshesDirty = false;
     }
-    return out;
+    return this._cachedHitMeshes;
   }
 
   getActiveBoss() {
@@ -98,7 +144,7 @@ export class EnemyManager {
   _spawnEnemy(type, pos, waveNum, isClientMirror = false, forcedId = null, barricade = null) {
     const cfg = ENEMY_TYPES[type] || ENEMY_TYPES.walker;
     const id = forcedId || `e${this.nextEnemyNum++}`;
-    const { group, hitMeshes, bodyMat, flashMats } = buildEnemyModel(id, type);
+    const { group, hitMeshes, flashMeshes, bodyMat, stumps, hitboxesByZone } = buildEnemyModel(id, type);
     this.scene.add(group);
 
     const maxHp = this._computeMaxHp(cfg, waveNum);
@@ -113,8 +159,13 @@ export class EnemyManager {
       cfg,
       group,
       hitMeshes,
+      flashMeshes,
+      hitboxesByZone,
+      stumps,
       bodyMat,
-      flashMats,
+      isFlashing: false,
+      shadowsOn: true,
+      lodTick: (this.nextEnemyNum & 1),
       pos: enemyPos,
       targetPos: enemyPos.clone(),
       yaw: 0,
@@ -135,11 +186,31 @@ export class EnemyManager {
       attackAnim: 0,
       shockwaveTimer: cfg.shockwaveCooldown || 8,
       flashTimer: 0,
+      slowTimer: 0,
+      stunTimer: 0,
+      burnTimer: 0,
+      burnTick: 0.45,
+      burnAttackerId: null,
       animPhase: Math.random() * Math.PI * 2,
-      isClientMirror
+      isClientMirror,
+      limbHp: {
+        head: maxHp * 0.35,
+        armL: maxHp * 0.24,
+        armR: maxHp * 0.24,
+        legL: maxHp * 0.28,
+        legR: maxHp * 0.28
+      },
+      severed: { head: false, armL: false, armR: false, legL: false, legR: false },
+      dismemberMask: 0,
+      isCrawler: false,
+      bleedTimer: 0,
+      bleedTick: 0,
+      bleedOffset: new THREE.Vector3(0, 1.2, 0),
+      crawlSmearDist: 0
     };
 
     this.enemies.set(id, enemy);
+    this._hitMeshesDirty = true;
     return enemy;
   }
 
@@ -194,13 +265,164 @@ export class EnemyManager {
   }
 
   _rollPowerupType() {
-    const types = ['max_ammo', 'insta_kill', 'double_points', 'nuke', 'carpenter'];
+    const types = ['max_ammo', 'insta_kill', 'double_points', 'nuke', 'carpenter', 'fire_sale'];
     return types[Math.floor(Math.random() * types.length)];
+  }
+
+  applyStatus(enemyId, kind, duration = 3.0, attackerId = null) {
+    const e = this.enemies.get(enemyId);
+    if (!e || e.dead) return;
+    if (kind === 'cryo') {
+      e.slowTimer = Math.max(e.slowTimer, duration);
+    } else if (kind === 'stun') {
+      e.stunTimer = Math.max(e.stunTimer, duration);
+    } else if (kind === 'napalm') {
+      e.burnTimer = Math.max(e.burnTimer, duration);
+      if (attackerId) e.burnAttackerId = attackerId;
+    }
+  }
+
+  _setHitFlash(e, active) {
+    if (e.isFlashing === active || !e.flashMeshes) return;
+    e.isFlashing = active;
+    for (let i = 0; i < e.flashMeshes.length; i++) {
+      const m = e.flashMeshes[i];
+      m.material = active ? HIT_FLASH_MAT : (m.userData.origMat || m.material);
+    }
+  }
+
+  _setEnemyShadow(e, enable) {
+    if (e.shadowsOn === enable || !e.flashMeshes) return;
+    e.shadowsOn = enable;
+    for (let i = 0; i < e.flashMeshes.length; i++) {
+      e.flashMeshes[i].castShadow = enable;
+    }
+  }
+
+  _applyDismemberZone(e, zone, fx, sound, map, hitDir = null, spawnGibFX = true) {
+    if (!e || e.cfg.isBoss || e.severed[zone]) return false;
+    const pivots = e.group.userData?.pivots;
+    const stumps = e.group.userData?.stumps;
+    if (!pivots || !pivots[zone]) return false;
+
+    e.severed[zone] = true;
+    e.dismemberMask |= ZONE_BITS[zone] || 0;
+    pivots[zone].visible = false;
+    if (stumps && stumps[zone]) {
+      stumps[zone].visible = true;
+    }
+
+    const zoneHbs = e.hitboxesByZone?.[zone];
+    if (zoneHbs) {
+      for (let i = 0; i < zoneHbs.length; i++) {
+        zoneHbs[i].layers.set(2);
+        zoneHbs[i].userData.disabled = true;
+      }
+      this._hitMeshesDirty = true;
+    }
+
+    const scale = e.type === 'brute' ? 1.38 : (e.type === 'spitter' ? 0.96 : 1.0);
+    if (zone === 'head') {
+      e.bleedOffset.set(0, e.cfg.isDog ? 0.72 : 1.54 * scale, e.cfg.isDog ? -0.45 : -0.04 * scale);
+      e.bleedTimer = Math.max(e.bleedTimer, 1.15);
+    } else if (zone === 'armL' || zone === 'armR') {
+      const side = zone === 'armL' ? -1 : 1;
+      e.bleedOffset.set(side * 0.28 * scale, e.isCrawler ? 0.34 * scale : 1.36 * scale, -0.02);
+      e.bleedTimer = Math.max(e.bleedTimer, 1.5);
+    } else if (zone === 'legL' || zone === 'legR') {
+      const side = zone === 'legL' ? -1 : 1;
+      e.bleedOffset.set(side * 0.16 * scale, 0.28 * scale, 0.12);
+      e.bleedTimer = Math.max(e.bleedTimer, 1.5);
+      if (!e.cfg.isDog && e.hp > 0) {
+        e.isCrawler = true;
+      }
+    }
+
+    if (spawnGibFX && fx) {
+      const floorY = map ? map.getFloorHeight(e.pos.x, e.pos.z, e.pos.y) : e.pos.y;
+      _v1.copy(e.pos).add(e.bleedOffset);
+      if (zone === 'head') {
+        fx.spawnHeadExplosion?.(_v1, floorY, hitDir, e.type);
+        sound?.playGoreHeadshot?.();
+      } else {
+        const limbKind = zone.startsWith('arm') ? 'arm' : 'leg';
+        fx.spawnLimbDismember?.(limbKind, _v1, floorY, hitDir, e.type);
+        sound?.playDismember?.();
+      }
+    }
+    return true;
+  }
+
+  _pushDyingEnemy(e, floorY, isHead = false) {
+    this._setHitFlash(e, false);
+    this._setEnemyShadow(e, false);
+    e.group.rotation.order = 'YXZ';
+    if (isHead && !e.severed?.head && this.goreLevel === 'off' && e.group.userData?.pivots?.head) {
+      e.group.userData.pivots.head.scale.setScalar(0.04);
+    }
+    if (this.dyingEnemies.length >= 18) {
+      const oldest = this.dyingEnemies.shift();
+      this.scene.remove(oldest.group);
+    }
+    const headless = Boolean(e.severed?.head);
+    const bleedDur = headless ? 1.05 : Math.min(0.65, e.bleedTimer || 0);
+    this.dyingEnemies.push({
+      group: e.group,
+      startY: e.pos.y,
+      floorY,
+      life: 1.45,
+      maxLife: 1.45,
+      fallPitch: e.isCrawler ? 0.15 : (isHead ? Math.PI * 0.47 : -Math.PI * 0.46),
+      fallRoll: e.isCrawler ? (Math.random() - 0.5) * 0.2 : (Math.random() - 0.5) * 0.42,
+      restOffset: e.cfg.isDog || e.isCrawler ? 0.18 : 0.25,
+      bleedTimer: bleedDur,
+      bleedTick: 0,
+      bleedPos: e.pos.clone().add(e.bleedOffset)
+    });
+  }
+
+  _updateDyingEnemies(dt, fx = null) {
+    for (let i = this.dyingEnemies.length - 1; i >= 0; i--) {
+      const d = this.dyingEnemies[i];
+      d.life -= dt;
+      if (d.life <= 0) {
+        this.scene.remove(d.group);
+        this.dyingEnemies.splice(i, 1);
+        continue;
+      }
+      const elapsed = d.maxLife - d.life;
+      const collapseT = Math.min(1, elapsed / 0.36);
+      const ease = 1 - Math.pow(1 - collapseT, 2);
+      d.group.rotation.x = d.fallPitch * ease;
+      d.group.rotation.z = d.fallRoll * ease;
+      const sink = d.life < 0.4 ? (1 - d.life / 0.4) * 0.65 : 0;
+      d.group.position.y = d.startY + (d.floorY + d.restOffset - d.startY) * ease - sink;
+
+      if (d.bleedTimer > 0 && fx) {
+        d.bleedTimer -= dt;
+        d.bleedTick -= dt;
+        if (d.bleedTick <= 0) {
+          d.bleedTick = 0.085;
+          d.bleedPos.set(
+            d.group.position.x,
+            Math.max(d.floorY + 0.18, d.group.position.y + (1 - ease) * 1.15),
+            d.group.position.z
+          );
+          fx.spawnBloodSpray?.(d.bleedPos, _upAxis, 3, 4.8);
+        }
+      }
+    }
   }
 
   damageEnemy(enemyId, amount, isHead, attackerId, map, fx, onKillCallback, options = {}) {
     const e = this.enemies.get(enemyId);
     if (!e || e.dead) return null;
+
+    const goreLevel = options.goreLevel || this.goreLevel || 'extreme';
+    const hitZone = options.hitZone || (isHead ? 'head' : 'torso');
+    const weaponId = options.weaponId || 'pistol';
+    const sound = options.sound || null;
+    const hitDir = options.hitDir || null;
 
     let finalDmg = amount;
     if (options.instaKill) {
@@ -211,18 +433,82 @@ export class EnemyManager {
     }
 
     e.hp = Math.max(0, e.hp - finalDmg);
-    e.flashTimer = 0.09;
+    e.flashTimer = 0.08;
+
+    // Éclaboussure de sang directionnelle sur impact
+    if (goreLevel !== 'off' && fx) {
+      if (options.hitPoint) _v2.copy(options.hitPoint);
+      else _v2.copy(e.pos).addScaledVector(_upAxis, e.cfg.height * 0.55);
+      const bloodCount = goreLevel === 'extreme' ? (isHead ? 12 : 7) : (isHead ? 5 : 3);
+      fx.spawnBloodSpray?.(_v2, hitDir, bloodCount, isHead ? 8.8 : 6.4);
+      if (Math.random() < (goreLevel === 'extreme' ? 0.55 : 0.22)) {
+        const floorY = map.getFloorHeight(e.pos.x, e.pos.z, e.pos.y);
+        _v3.set(e.pos.x + (Math.random() - 0.5) * 0.7, floorY, e.pos.z + (Math.random() - 0.5) * 0.7);
+        fx.spawnBloodPool?.(_v3, null, 0.55 + Math.random() * 0.35);
+      }
+    }
+
+    // Démembrement en direct sur les bras & jambes
+    const isHeavyDismember = ['shotgun', 'railgun', 'melee', 'raygun', 'plasma', 'explosion', 'grenade'].includes(weaponId);
+    const limbDmg = finalDmg * (isHeavyDismember ? 1.6 : 1.0);
+    if (
+      goreLevel === 'extreme' &&
+      !e.cfg.isBoss &&
+      (hitZone === 'armL' || hitZone === 'armR' || hitZone === 'legL' || hitZone === 'legR') &&
+      !e.severed[hitZone]
+    ) {
+      e.limbHp[hitZone] -= limbDmg;
+      if (e.limbHp[hitZone] <= 0) {
+        if (this._applyDismemberZone(e, hitZone, fx, sound, map, hitDir, true)) {
+          options.onDismember?.(e, hitZone, attackerId);
+        }
+      }
+    }
 
     if (e.hp <= 0) {
       e.dead = true;
-      fx?.spawnExplosion(e.pos.clone().add(new THREE.Vector3(0, e.cfg.height * 0.5, 0)), e.cfg.isBoss ? 3.0 : 1.3, e.cfg.accent);
-      this.scene.remove(e.group);
+      this._hitMeshesDirty = true;
+      const floorY = map.getFloorHeight(e.pos.x, e.pos.z, e.pos.y);
+
+      const shouldFullGib =
+        goreLevel === 'extreme' &&
+        !e.cfg.isBoss &&
+        (['explosion', 'grenade', 'raygun', 'plasma', 'void', 'trap', 'electric_cherry', 'carlos_gambinos', 'astrid_kessel', 'rex_sterling'].includes(weaponId) ||
+          (weaponId === 'shotgun' && finalDmg >= e.maxHp * 0.78) ||
+          (weaponId === 'railgun' && finalDmg >= e.maxHp * 1.05) ||
+          (weaponId === 'melee' && options.instaKill));
+
+      if (shouldFullGib) {
+        this._restoreMaterialsOnDeath(e);
+        fx?.spawnFullGibExplosion?.(e.pos, floorY, e.type, e.cfg, hitDir);
+        sound?.playGibExplosion?.();
+        options.onDismember?.(e, 'gib', attackerId);
+        this.scene.remove(e.group);
+      } else {
+        if (goreLevel === 'extreme' && !e.cfg.isBoss && isHead && !e.severed.head) {
+          if (this._applyDismemberZone(e, 'head', fx, sound, map, hitDir, true)) {
+            options.onDismember?.(e, 'head', attackerId);
+          }
+        }
+        if (e.cfg.isBoss) {
+          _v2.copy(e.pos).addScaledVector(_upAxis, e.cfg.height * 0.5);
+          fx?.spawnExplosion(_v2, 3.0, e.cfg.accent);
+        } else if (goreLevel === 'off') {
+          _v2.copy(e.pos).addScaledVector(_upAxis, e.cfg.height * 0.5);
+          fx?.spawnExplosion(_v2, 1.3, e.cfg.accent);
+        } else if (goreLevel === 'moderate') {
+          _v2.set(e.pos.x, floorY, e.pos.z);
+          fx?.spawnBloodPool?.(_v2, null, 0.95);
+        }
+        this._pushDyingEnemy(e, floorY, isHead);
+      }
+
       this.enemies.delete(enemyId);
 
       // Mutant Nova-6 libère un nuage toxique à sa mort
       if (e.cfg.toxicDeath && options.onToxicDeath) {
-        fx?.spawnToxicCloud?.(e.pos.clone(), 3.6);
-        options.onToxicDeath(e.pos.clone());
+        fx?.spawnToxicCloud?.(e.pos, 3.6);
+        options.onToxicDeath(e.pos);
       }
 
       // Drop Power-Up style Black Ops (4 max par manche, ou garanti sur Boss)
@@ -230,16 +516,20 @@ export class EnemyManager {
       if (!options.suppressDrop && (e.cfg.isBoss || (this.powerupsDroppedThisRound < 4 && Math.random() < dropChance))) {
         this.powerupsDroppedThisRound++;
         const dropType = e.cfg.isBoss ? 'max_ammo' : this._rollPowerupType();
-        const dropPos = new THREE.Vector3(e.pos.x, map.getFloorHeight(e.pos.x, e.pos.z, e.pos.y), e.pos.z);
+        _v2.set(e.pos.x, floorY, e.pos.z);
         const pkId = `pu_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
-        fx?.addPickup(pkId, dropPos, dropType);
+        fx?.addPickup(pkId, _v2, dropType);
       }
 
       onKillCallback?.(e, attackerId, isHead);
-      return { killed: true, finalDmg, enemy: e };
+      return { killed: true, gibbed: shouldFullGib, finalDmg, enemy: e };
     }
 
-    return { killed: false, finalDmg, enemy: e };
+    return { killed: false, gibbed: false, finalDmg, enemy: e };
+  }
+
+  _restoreMaterialsOnDeath(e) {
+    this._setHitFlash(e, false);
   }
 
   triggerNuke(map, fx, sound, onKillCallback) {
@@ -247,18 +537,19 @@ export class EnemyManager {
     const list = Array.from(this.enemies.values());
     for (const e of list) {
       if (e.cfg.isBoss) {
-        this.damageEnemy(e.id, 650, false, 'nuke', map, fx, onKillCallback, { suppressDrop: true });
+        this.damageEnemy(e.id, 650, false, 'nuke', map, fx, onKillCallback, { suppressDrop: true, weaponId: 'explosion', sound, goreLevel: this.goreLevel });
       } else {
-        this.damageEnemy(e.id, e.hp + 999, false, 'nuke', map, fx, onKillCallback, { suppressDrop: true });
+        this.damageEnemy(e.id, e.hp + 999, false, 'nuke', map, fx, onKillCallback, { suppressDrop: true, weaponId: 'explosion', sound, goreLevel: this.goreLevel });
       }
     }
-    // Si c'est la manche normale et que la queue n'est pas vide, on détruit aussi les zombies déjà en jeu uniquement (fidèle à BO)
   }
 
   updateHost(dt, map, targets, fx, sound, callbacks) {
     this.elapsed += dt;
+    this._updateDyingEnemies(dt, fx);
     if (this.phase === 'IDLE' || this.phase === 'VICTORY' || this.phase === 'DEFEAT') return;
 
+    // Spawn progressif jusqu'à 22 zombies simultanés max
     if (this.phase === 'INTERMISSION') {
       this.intermissionTimer -= dt;
       if (this.intermissionTimer <= 0) {
@@ -267,7 +558,6 @@ export class EnemyManager {
       return;
     }
 
-    // Spawn progressif jusqu'à 22 zombies simultanés max
     const maxActive = Math.min(22, 10 + this.wave);
     if (this.spawnQueue.length > 0 && this.enemies.size < maxActive) {
       this.spawnTimer -= dt;
@@ -289,23 +579,60 @@ export class EnemyManager {
 
       if (e.flashTimer > 0) {
         e.flashTimer -= dt;
-        const hitCol = e.flashTimer > 0 ? 0xffffff : 0x000000;
-        const inten = e.flashTimer > 0 ? 0.7 : 0;
-        for (const m of e.flashMats || [e.bodyMat]) {
-          m.emissive?.setHex(hitCol);
-          if (m.emissiveIntensity !== undefined) m.emissiveIntensity = inten;
-        }
+        this._setHitFlash(e, e.flashTimer > 0);
+      } else if (e.isFlashing) {
+        this._setHitFlash(e, false);
       }
       if (e.attackAnim > 0) {
         e.attackAnim = Math.max(0, e.attackAnim - dt * 3.0);
       }
 
+      // Hémorragie active sur membre amputé
+      if (e.bleedTimer > 0 && fx) {
+        e.bleedTimer -= dt;
+        e.bleedTick -= dt;
+        if (e.bleedTick <= 0) {
+          e.bleedTick = 0.11;
+          _v4.copy(e.pos).add(e.bleedOffset);
+          fx.spawnBloodSpray?.(_v4, _upAxis, 3, 4.5);
+        }
+      }
+
+      if (e.burnTimer > 0) {
+        e.burnTimer = Math.max(0, e.burnTimer - dt);
+        e.burnTick -= dt;
+        if (e.burnTick <= 0) {
+          e.burnTick = 0.5;
+          _v4.copy(e.pos).addScaledVector(_upAxis, e.cfg.height * 0.55);
+          fx?.spawnImpact?.(_v4, null, 0xff6a00, 3);
+          const burnDmg = Math.max(14, Math.round(e.maxHp * 0.12));
+          const res = this.damageEnemy(e.id, burnDmg, false, e.burnAttackerId || 'napalm', map, fx, callbacks?.onStatusKill, {
+            weaponId: 'napalm',
+            sound,
+            goreLevel: this.goreLevel,
+            onDismember: callbacks?.onDismember
+          });
+          if (res?.killed) continue;
+        }
+      }
+
+      if (e.stunTimer > 0) {
+        e.stunTimer = Math.max(0, e.stunTimer - dt);
+        e.group.rotation.y = e.yaw + Math.sin(this.elapsed * 45) * 0.16;
+        continue;
+      }
+
+      if (e.slowTimer > 0) {
+        e.slowTimer = Math.max(0, e.slowTimer - dt);
+      }
+
       // État 1 : À la barricade
       if (e.aiState === 'BARRICADE' && e.barricade) {
         const bar = e.barricade;
-        const waitPos = bar.pos.clone().add(new THREE.Vector3(-bar.dirX * 1.05, 0, -bar.dirZ * 1.05));
-        const dx = waitPos.x - e.pos.x;
-        const dz = waitPos.z - e.pos.z;
+        const waitX = bar.pos.x - bar.dirX * 1.05;
+        const waitZ = bar.pos.z - bar.dirZ * 1.05;
+        const dx = waitX - e.pos.x;
+        const dz = waitZ - e.pos.z;
         const dist = Math.hypot(dx, dz);
 
         e.yaw = Math.atan2(-bar.dirX, -bar.dirZ);
@@ -354,15 +681,24 @@ export class EnemyManager {
 
       // État 3 : Poursuite & Combat
       let target = null;
-      let bestDist = Infinity;
-      for (const t of targets) {
-        const d = e.pos.distanceTo(t.pos);
-        if (d < bestDist) {
-          bestDist = d;
+      let bestDistSq = Infinity;
+      for (let i = 0; i < targets.length; i++) {
+        const t = targets[i];
+        const dx = t.pos.x - e.pos.x;
+        const dy = t.pos.y - e.pos.y;
+        const dz = t.pos.z - e.pos.z;
+        const dSq = dx * dx + dy * dy + dz * dz;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
           target = t;
         }
       }
       if (!target) continue;
+      const bestDist = Math.sqrt(bestDistSq);
+
+      // LOD de distance (ombres & cadence d'animation > 42m)
+      const isFar = bestDistSq > 1764;
+      this._setEnemyShadow(e, !isFar);
 
       e.waypointTimer -= dt;
       if (e.waypointTimer <= 0 || !e.waypoint) {
@@ -374,12 +710,12 @@ export class EnemyManager {
         ? target.pos
         : e.waypoint;
 
-      const toDest = new THREE.Vector3().subVectors(steerTarget, e.pos);
-      const flatDist = Math.hypot(toDest.x, toDest.z);
-      const dirX = flatDist > 0.01 ? toDest.x / flatDist : 0;
-      const dirZ = flatDist > 0.01 ? toDest.z / flatDist : 0;
+      const toDestX = steerTarget.x - e.pos.x;
+      const toDestZ = steerTarget.z - e.pos.z;
+      const flatDist = Math.hypot(toDestX, toDestZ);
+      const dirX = flatDist > 0.01 ? toDestX / flatDist : 0;
+      const dirZ = flatDist > 0.01 ? toDestZ / flatDist : 0;
 
-      // Orienter vers la cible s'il attaque à distance, sinon vers le waypoint
       const faceVecX = bestDist <= e.cfg.attackRange ? (target.pos.x - e.pos.x) : dirX;
       const faceVecZ = bestDist <= e.cfg.attackRange ? (target.pos.z - e.pos.z) : dirZ;
       const faceLen = Math.hypot(faceVecX, faceVecZ) || 1;
@@ -390,6 +726,12 @@ export class EnemyManager {
       let moveSpeed = e.cfg.speed;
       if (e.type === 'walker' && this.wave >= 4) {
         moveSpeed = Math.min(6.4, e.cfg.speed + (this.wave - 3) * 0.35);
+      }
+      if (e.isCrawler) {
+        moveSpeed *= (e.severed.legL && e.severed.legR) ? 0.34 : 0.48;
+      }
+      if (e.slowTimer > 0) {
+        moveSpeed *= 0.55;
       }
 
       let moveX = 0;
@@ -422,7 +764,16 @@ export class EnemyManager {
       e.pos.x += moveX * dt;
       e.pos.z += moveZ * dt;
 
-      // Séparation souple entre zombies pour former une vraie horde 3D sans superposition de modèles
+      // Traînée de sang au sol sous un zombie rampant (Crawler)
+      if (e.isCrawler && fx && this.goreLevel === 'extreme') {
+        e.crawlSmearDist += Math.hypot(moveX * dt, moveZ * dt);
+        if (e.crawlSmearDist >= 1.35) {
+          e.crawlSmearDist = 0;
+          fx.spawnBloodPool?.(e.pos, null, 0.52);
+        }
+      }
+
+      // Séparation souple entre zombies
       for (const other of this.enemies.values()) {
         if (other === e || other.dead || other.aiState !== 'CHASE') continue;
         const sdx = e.pos.x - other.pos.x;
@@ -443,31 +794,35 @@ export class EnemyManager {
       e.group.position.copy(e.pos);
 
       const speedRatio = Math.hypot(moveX, moveZ) / Math.max(1, e.cfg.speed);
-      animateEnemyModel(e, dt, this.elapsed, speedRatio, e.attackAnim, false);
+      e.lodTick++;
+      if (!isFar || (e.lodTick & 1) === 0) {
+        animateEnemyModel(e, isFar ? dt * 2 : dt, this.elapsed, speedRatio, e.attackAnim, false);
+      }
 
-      // Attaques
+      // Attaques (dégâts réduits si bras amputés)
+      const armDmgMult = Math.max(0.4, 1 - (e.severed.armL ? 0.25 : 0) - (e.severed.armR ? 0.25 : 0));
       e.attackTimer -= dt;
       if (isMeleeOnly) {
         if (bestDist <= e.cfg.attackRange && e.attackTimer <= 0) {
           e.attackTimer = e.cfg.attackCooldown;
           e.attackAnim = 1.0;
           sound?.playZombieHit?.();
-          callbacks?.onDamagePlayer?.(target.id, Math.round(e.cfg.damage * this.difficulty.enemyDmgMult), e.pos);
+          callbacks?.onDamagePlayer?.(target.id, Math.round(e.cfg.damage * this.difficulty.enemyDmgMult * armDmgMult), e.pos);
         }
       } else if (bestDist <= e.cfg.attackRange && e.attackTimer <= 0) {
         e.attackTimer = e.cfg.attackCooldown;
         e.attackAnim = 1.0;
-        const muzzle = e.pos.clone().add(new THREE.Vector3(0, e.cfg.height * 0.65, 0));
-        const aimPoint = target.pos.clone().add(new THREE.Vector3(0, 1.1, 0));
-        const baseDir = new THREE.Vector3().subVectors(aimPoint, muzzle).normalize();
+        _v1.copy(e.pos).addScaledVector(_upAxis, e.cfg.height * 0.65);
+        _v2.copy(target.pos).addScaledVector(_upAxis, 1.1);
+        _v3.subVectors(_v2, _v1).normalize();
 
         if (e.type === 'boss') {
           for (const angle of [-0.14, 0, 0.14]) {
-            const d = baseDir.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), angle);
-            this._spawnEnemyProjectile(muzzle, d, e.cfg);
+            _v4.copy(_v3).applyAxisAngle(_upAxis, angle);
+            this._spawnEnemyProjectile(_v1, _v4, e.cfg);
           }
         } else {
-          this._spawnEnemyProjectile(muzzle, baseDir, e.cfg);
+          this._spawnEnemyProjectile(_v1, _v3, e.cfg);
         }
       }
 
@@ -482,7 +837,7 @@ export class EnemyManager {
         }
         if (e.shockwaveTimer <= 0) {
           e.shockwaveTimer = e.cfg.shockwaveCooldown;
-          fx?.spawnExplosion(e.pos.clone(), e.cfg.shockwaveRadius, 0xff1e56);
+          fx?.spawnExplosion(e.pos, e.cfg.shockwaveRadius, 0xff1e56);
           sound?.playExplosion(0.85);
           for (const t of targets) {
             if (t.pos.distanceTo(e.pos) <= e.cfg.shockwaveRadius) {
@@ -497,7 +852,6 @@ export class EnemyManager {
 
     // Fin de manche
     if (this.phase === 'ACTIVE' && this.enemies.size === 0 && this.spawnQueue.length === 0) {
-      // Fin de manche Chiens -> Max Ammo garanti devant le premier joueur !
       if (this.isSpecialWave && targets.length > 0) {
         const tp = targets[0].pos;
         const pkId = `pu_max_${Date.now()}`;
@@ -524,8 +878,8 @@ export class EnemyManager {
   _spawnEnemyProjectile(origin, dir, cfg) {
     const id = `ep${this.nextProjNum++}`;
     const mesh = new THREE.Mesh(
-      new THREE.SphereGeometry(cfg.isBoss ? 0.24 : 0.16, 8, 8),
-      new THREE.MeshBasicMaterial({ color: cfg.accent })
+      cfg.isBoss ? _bossProjGeo : _enemyProjGeo,
+      getProjMat(cfg.accent)
     );
     mesh.position.copy(origin);
     this.scene.add(mesh);
@@ -542,7 +896,7 @@ export class EnemyManager {
   }
 
   _updateEnemyProjectiles(dt, map, targets, fx, callbacks) {
-    const raycaster = new THREE.Raycaster();
+    const raycaster = this._projRaycaster;
     for (const [id, p] of this.projectiles.entries()) {
       p.life -= dt;
       if (p.life <= 0) {
@@ -551,10 +905,11 @@ export class EnemyManager {
         continue;
       }
 
-      const step = p.vel.clone().multiplyScalar(dt);
-      const len = step.length();
+      _v1.copy(p.vel).multiplyScalar(dt);
+      const len = _v1.length();
       if (len > 0.001) {
-        raycaster.set(p.pos, step.clone().normalize());
+        _v2.copy(_v1).multiplyScalar(1 / len);
+        raycaster.set(p.pos, _v2);
         raycaster.far = len;
         const wallHits = raycaster.intersectObjects(map.raycastMeshes, false);
         if (wallHits.length > 0) {
@@ -565,10 +920,11 @@ export class EnemyManager {
         }
       }
 
-      p.pos.add(step);
+      p.pos.add(_v1);
       p.mesh.position.copy(p.pos);
 
-      for (const t of targets) {
+      for (let i = 0; i < targets.length; i++) {
+        const t = targets[i];
         const dx = p.pos.x - t.pos.x;
         const dz = p.pos.z - t.pos.z;
         const dy = p.pos.y - (t.pos.y + 1.0);
@@ -582,22 +938,26 @@ export class EnemyManager {
     }
   }
 
-  updateClientVisuals(dt) {
+  updateClientVisuals(dt, fx = null) {
     this.elapsed += dt;
+    this._updateDyingEnemies(dt, fx);
+    const lerpF = Math.min(1, dt * 14);
+    const invDt = 1 / Math.max(0.001, dt);
     for (const e of this.enemies.values()) {
-      const prev = e.pos.clone();
-      e.pos.lerp(e.targetPos, Math.min(1, dt * 14));
+      _v1.copy(e.pos);
+      e.pos.lerp(e.targetPos, lerpF);
       e.group.position.copy(e.pos);
       let diff = e.targetYaw - e.yaw;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
-      e.yaw += diff * Math.min(1, dt * 14);
+      e.yaw += diff * lerpF;
       e.group.rotation.y = e.yaw;
-      const spd = prev.distanceTo(e.pos) / Math.max(0.001, dt);
+      const spd = _v1.distanceTo(e.pos) * invDt;
       animateEnemyModel(e, dt, this.elapsed, Math.min(1, spd / 5), e.attackAnim || 0, false);
     }
+    const pLerp = Math.min(1, dt * 18);
     for (const p of this.projectiles.values()) {
-      p.pos.lerp(p.targetPos, Math.min(1, dt * 18));
+      p.pos.lerp(p.targetPos, pLerp);
       p.mesh.position.copy(p.pos);
     }
   }
@@ -614,7 +974,8 @@ export class EnemyManager {
         yaw: Number(e.yaw.toFixed(2)),
         hp: e.hp,
         maxHp: e.maxHp,
-        atk: e.attackAnim > 0.2 ? 1 : 0
+        atk: e.attackAnim > 0.2 ? 1 : 0,
+        dm: e.dismemberMask || 0
       });
     }
     const projArr = [];
@@ -638,7 +999,7 @@ export class EnemyManager {
     };
   }
 
-  applyNetworkState(snap, map) {
+  applyNetworkState(snap, map, fx = null, sound = null) {
     this.wave = snap.wave;
     if (snap.isSpecial !== this.isSpecialWave) {
       this.isSpecialWave = Boolean(snap.isSpecial);
@@ -651,19 +1012,29 @@ export class EnemyManager {
     for (const se of snap.enemies) {
       activeIds.add(se.id);
       let e = this.enemies.get(se.id);
+      let isNew = false;
       if (!e) {
-        e = this._spawnEnemy(se.t, new THREE.Vector3(se.x, se.y, se.z), snap.wave, true, se.id);
+        e = this._spawnEnemy(se.t, _v1.set(se.x, se.y, se.z), snap.wave, true, se.id);
+        isNew = true;
       }
       e.targetPos.set(se.x, se.y, se.z);
       e.targetYaw = se.yaw;
       e.hp = se.hp;
       e.maxHp = se.maxHp;
       if (se.atk) e.attackAnim = 0.8;
+      if (se.dm && se.dm !== e.dismemberMask) {
+        for (const [zone, bit] of Object.entries(ZONE_BITS)) {
+          if ((se.dm & bit) && !e.severed[zone]) {
+            this._applyDismemberZone(e, zone, fx, sound, map, null, !isNew && this.goreLevel === 'extreme');
+          }
+        }
+      }
     }
     for (const [id, e] of this.enemies.entries()) {
       if (!activeIds.has(id)) {
-        this.scene.remove(e.group);
+        this._pushDyingEnemy(e, map.getFloorHeight(e.pos.x, e.pos.z, e.pos.y), Boolean(e.severed?.head));
         this.enemies.delete(id);
+        this._hitMeshesDirty = true;
       }
     }
 
@@ -672,10 +1043,8 @@ export class EnemyManager {
       activeProj.add(sp.id);
       let p = this.projectiles.get(sp.id);
       if (!p) {
-        const mesh = new THREE.Mesh(
-          new THREE.SphereGeometry(0.16, 8, 8),
-          new THREE.MeshBasicMaterial({ color: sp.c || 0xff2a55 })
-        );
+        const col = sp.c || 0xff2a55;
+        const mesh = new THREE.Mesh(_enemyProjGeo, getProjMat(col));
         mesh.position.set(sp.x, sp.y, sp.z);
         this.scene.add(mesh);
         p = { id: sp.id, mesh, pos: new THREE.Vector3(sp.x, sp.y, sp.z), targetPos: new THREE.Vector3(sp.x, sp.y, sp.z) };

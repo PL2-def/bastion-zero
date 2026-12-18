@@ -1,5 +1,7 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { TextureFactory } from './textures.js';
+import { PBRMaterials, applyMetricBoxUVs, loadMilkyWaySkyTexture } from './pbr-materials.js';
 import { PERKS, WEAPONS } from './config.js';
 import { buildWorldWeaponMesh } from './models-weapons.js';
 import { latheAlongZ } from './sculpt3d.js';
@@ -24,6 +26,10 @@ export class ArenaMap {
     this.perkMachines = [];
     this.wallBuys = [];
     this.radioPosts = []; // [{ id, label, pos, beaconMat, dishMesh }]
+    this.teleporters = [];
+    this.traps = [];
+    this.teleportPadPos = new THREE.Vector3(0, 0, 6);
+    this.arrivalRing = null;
     this.emergencyLights = [];
     this.mainLights = [];
     this.beaconCones = [];
@@ -31,6 +37,10 @@ export class ArenaMap {
     this.reactorRings = [];
     this.radarDish = null;
     this.teslaArcs = [];
+    this.teslaBolts = [];
+    this.heliEmbers = [];
+    this.milkyWayDome = null;
+    this.sporesPoints = null;
 
     this.powerOn = false;
     this.powerSwitchPos = new THREE.Vector3(-75, 0, -14);
@@ -71,11 +81,158 @@ export class ArenaMap {
     ];
 
     this.navNodes = [];
+    this.virtualLights = [];
+    this.hwPointLights = [];
+    this.maxActiveLights = 6;
+    this._lightCullAccum = 99;
+    this._lastLightCamPos = new THREE.Vector3(9999, 0, 9999);
+    this._lastShadowSnapX = 9999;
+    this._lastShadowSnapZ = 9999;
+    this._teslaUpdateAccum = 0;
+    this._matCache = new Map();
+    this._aliveBarrelMeshes = [];
+    this._barrelsDirty = true;
+    this.colliderGrid = new Map();
+    this.colliderGridCell = 16;
+    this.navNextHopGrid = [];
+
+    this._initLightPool();
     this._buildLighting();
     this._buildSky();
     this._buildGeometry();
     this._buildNavGraph();
     this.setPower(false);
+  }
+
+  _getCachedBasicMat(colorHex, extra = '') {
+    const key = `b:${colorHex}:${extra}`;
+    if (!this._matCache.has(key)) {
+      this._matCache.set(key, new THREE.MeshBasicMaterial({ color: colorHex }));
+    }
+    return this._matCache.get(key);
+  }
+
+  _getCachedStdMat(key, factoryFn) {
+    if (!this._matCache.has(key)) {
+      this._matCache.set(key, factoryFn());
+    }
+    return this._matCache.get(key);
+  }
+
+  _initLightPool() {
+    for (let i = 0; i < 6; i++) {
+      const l = new THREE.PointLight(0xffffff, 0, 42, 1.4);
+      l.position.set(0, -100, 0);
+      this.group.add(l);
+      this.hwPointLights.push(l);
+    }
+  }
+
+  _registerVirtualLight(x, y, z, colorHex, intensity, distance, decay = 1.45, glowSize = 0, parentGroup = null) {
+    const pos = new THREE.Vector3(x, y, z);
+    if (parentGroup) {
+      parentGroup.updateMatrixWorld(true);
+      parentGroup.localToWorld(pos);
+    }
+    const vLight = {
+      pos,
+      color: new THREE.Color(colorHex),
+      intensity,
+      distance,
+      decay
+    };
+    this.virtualLights.push(vLight);
+
+    if (glowSize > 0) {
+      const spMat = new THREE.SpriteMaterial({
+        map: TextureFactory.createRadialGlowTexture(),
+        color: colorHex,
+        blending: THREE.AdditiveBlending,
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false
+      });
+      const sp = new THREE.Sprite(spMat);
+      sp.position.copy(pos);
+      sp.scale.set(glowSize, glowSize, 1);
+      this.group.add(sp);
+    }
+    return vLight;
+  }
+
+  setMaxActiveLights(count = 6) {
+    this.maxActiveLights = Math.max(1, Math.min(this.hwPointLights.length, Math.round(count)));
+    for (let i = 0; i < this.hwPointLights.length; i++) {
+      this.hwPointLights[i].visible = i < this.maxActiveLights;
+      if (i >= this.maxActiveLights) {
+        this.hwPointLights[i].intensity = 0;
+      }
+    }
+    this._lightCullAccum = 99;
+  }
+
+  setShadowQuality(quality = 'ultra') {
+    if (!this.moonDir) return;
+    if (quality === 'low') {
+      this.moonDir.castShadow = false;
+      return;
+    }
+    this.moonDir.castShadow = true;
+    const size = quality === 'high' ? 1024 : 1536;
+    if (this.moonDir.shadow.mapSize.width !== size) {
+      this.moonDir.shadow.mapSize.set(size, size);
+      if (this.moonDir.shadow.map) {
+        this.moonDir.shadow.map.dispose();
+        this.moonDir.shadow.map = null;
+      }
+    }
+  }
+
+  _updateLightPool(cameraPos) {
+    if (!cameraPos || this.hwPointLights.length === 0) return;
+    const selected = [];
+    const maxCount = this.maxActiveLights;
+
+    for (let i = 0; i < this.virtualLights.length; i++) {
+      const v = this.virtualLights[i];
+      if (v.intensity <= 0.05) continue;
+      const dx = v.pos.x - cameraPos.x;
+      const dy = v.pos.y - cameraPos.y;
+      const dz = v.pos.z - cameraPos.z;
+      const distSq = dx * dx + dy * dy + dz * dz;
+      const maxReach = v.distance + 45;
+      if (distSq > maxReach * maxReach) continue;
+
+      const score = v.intensity / (1 + distSq * 0.0028);
+      if (selected.length < maxCount) {
+        selected.push({ v, score, distSq, maxReach });
+        if (selected.length === maxCount) selected.sort((a, b) => a.score - b.score);
+      } else if (score > selected[0].score) {
+        selected[0] = { v, score, distSq, maxReach };
+        selected.sort((a, b) => a.score - b.score);
+      }
+    }
+
+    selected.sort((a, b) => b.score - a.score);
+    for (let i = 0; i < this.hwPointLights.length; i++) {
+      const hw = this.hwPointLights[i];
+      if (i < selected.length && i < maxCount) {
+        const item = selected[i];
+        const v = item.v;
+        const fadeStart = item.maxReach * 0.78;
+        const dist = Math.sqrt(item.distSq);
+        const fade = dist > fadeStart
+          ? Math.max(0, 1 - (dist - fadeStart) / Math.max(1, item.maxReach - fadeStart))
+          : 1;
+        hw.position.copy(v.pos);
+        hw.color.copy(v.color);
+        hw.distance = v.distance;
+        hw.decay = v.decay;
+        hw.intensity = v.intensity * fade;
+      } else {
+        hw.intensity = 0;
+      }
+    }
   }
 
   _buildLighting() {
@@ -86,18 +243,20 @@ export class ArenaMap {
     this.group.add(this.hemiLight);
 
     const moonDir = new THREE.DirectionalLight(0xd4e6ff, 1.45);
-    moonDir.position.set(68, 105, -52);
+    moonDir.position.set(52, 92, -42);
     moonDir.castShadow = true;
-    moonDir.shadow.mapSize.set(2048, 2048);
-    moonDir.shadow.camera.near = 15;
-    moonDir.shadow.camera.far = 310;
-    const d = 128;
+    moonDir.shadow.mapSize.set(1536, 1536);
+    moonDir.shadow.camera.near = 10;
+    moonDir.shadow.camera.far = 220;
+    const d = 46;
     moonDir.shadow.camera.left = -d;
     moonDir.shadow.camera.right = d;
     moonDir.shadow.camera.top = d;
     moonDir.shadow.camera.bottom = -d;
-    moonDir.shadow.bias = -0.0006;
+    moonDir.shadow.bias = -0.0005;
     this.group.add(moonDir);
+    this.group.add(moonDir.target);
+    this.moonDir = moonDir;
 
     // Lumières d'ambiance stylisées par secteur (actives même courant coupé)
     const emergCoords = [
@@ -112,9 +271,7 @@ export class ArenaMap {
       [0, 7.5, 106, 0x2dd4bf, 4.4, 50]
     ];
     for (const [x, y, z, col, inten, dist] of emergCoords) {
-      const l = new THREE.PointLight(col, inten, dist, 1.4);
-      l.position.set(x, y, z);
-      this.group.add(l);
+      const l = this._registerVirtualLight(x, y, z, col, inten, dist, 1.4, 0);
       this.emergencyLights.push({ light: l, baseIntensity: inten });
     }
 
@@ -135,14 +292,27 @@ export class ArenaMap {
       [60, 6.5, 60, 0xa78bfa, 3.6, 44]
     ];
     for (const [x, y, z, col, inten, dist] of mainCoords) {
-      const l = new THREE.PointLight(col, 0, dist, 1.35);
-      l.position.set(x, y, z);
-      this.group.add(l);
+      const l = this._registerVirtualLight(x, y, z, col, 0, dist, 1.35, 0);
       this.mainLights.push({ light: l, targetIntensity: inten });
     }
   }
 
   _buildSky() {
+    // Dôme céleste nocturne avec vraie texture Voie Lactée
+    const skyTex = loadMilkyWaySkyTexture();
+    const skyDome = new THREE.Mesh(
+      new THREE.SphereGeometry(360, 32, 20),
+      new THREE.MeshBasicMaterial({
+        map: skyTex,
+        color: 0x6b8bbd,
+        side: THREE.BackSide,
+        fog: false,
+        depthWrite: false
+      })
+    );
+    this.group.add(skyDome);
+    this.milkyWayDome = skyDome;
+
     // Voûte étoilée dense + nébuleuse colorée
     const starCount = 1400;
     const positions = new Float32Array(starCount * 3);
@@ -163,6 +333,28 @@ export class ArenaMap {
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     this.group.add(new THREE.Points(geo, new THREE.PointsMaterial({ size: 1.35, vertexColors: true, transparent: true, opacity: 0.85 })));
+
+    // Particules atmosphériques Élément 115 dérivant dans le complexe
+    const sporeCount = 340;
+    const spPos = new Float32Array(sporeCount * 3);
+    const spCol = new Float32Array(sporeCount * 3);
+    for (let i = 0; i < sporeCount; i++) {
+      spPos[i * 3] = (Math.random() - 0.5) * 236;
+      spPos[i * 3 + 1] = 0.7 + Math.random() * 8.5;
+      spPos[i * 3 + 2] = (Math.random() - 0.5) * 236;
+      const isCyan = i % 3 !== 0;
+      spCol[i * 3] = isCyan ? 0.15 : 0.75;
+      spCol[i * 3 + 1] = isCyan ? 0.92 : 0.45;
+      spCol[i * 3 + 2] = 1.0;
+    }
+    const spGeo = new THREE.BufferGeometry();
+    spGeo.setAttribute('position', new THREE.BufferAttribute(spPos, 3));
+    spGeo.setAttribute('color', new THREE.BufferAttribute(spCol, 3));
+    this.sporesPoints = new THREE.Points(
+      spGeo,
+      new THREE.PointsMaterial({ size: 0.22, vertexColors: true, transparent: true, opacity: 0.55, depthWrite: false })
+    );
+    this.group.add(this.sporesPoints);
 
     // Lune géante avec halo atmosphérique
     const moon = new THREE.Mesh(
@@ -221,6 +413,9 @@ export class ArenaMap {
 
   _addBox(cx, cy, cz, w, h, d, material, options = {}) {
     const geo = new THREE.BoxGeometry(w, h, d);
+    if (options.metricUV !== false && material?.userData?.tileMeters) {
+      applyMetricBoxUVs(geo, material.userData.tileMeters);
+    }
     const mesh = new THREE.Mesh(geo, material);
     mesh.position.set(cx, cy, cz);
     mesh.castShadow = options.castShadow !== false;
@@ -307,7 +502,7 @@ export class ArenaMap {
     const leftLen = (gateCenter - gateW / 2) - spanMin;
     const rightLen = spanMax - (gateCenter + gateW / 2);
     const linteauH = wallH - 4.2;
-    const neonMat = new THREE.MeshBasicMaterial({ color: neonHex });
+    const neonMat = this._getCachedBasicMat(neonHex, 'gate');
 
     if (axis === 'z') {
       // Mur aligné le long de Z à X = fixedCoord
@@ -350,28 +545,49 @@ export class ArenaMap {
   }
 
   _buildGeometry() {
-    const floorTex = TextureFactory.createFloorTexture(56, 56);
-    const grateTex = TextureFactory.createGrateTexture(10, 3);
-    const wallTex = TextureFactory.createWallTexture(6, 2);
-    const extWallTex = TextureFactory.createExteriorWallTexture(24, 2);
-    const pillarTex = TextureFactory.createWallTexture(2, 2);
+    const floorMat = PBRMaterials.get('asphalt_02', 44, 44);
+    const grateMat = PBRMaterials.get('metal_grate_rusty', 1, 1);
+    grateMat.userData.tileMeters = 2.5;
+    const wallMat = PBRMaterials.get('concrete_wall_008', 1, 1);
+    wallMat.userData.tileMeters = 4.0;
+    const extWallMat = PBRMaterials.get('defense_wall', 1, 1);
+    extWallMat.userData.tileMeters = 5.0;
+    const pillarMat = PBRMaterials.get('concrete_block_wall', 1, 1);
+    pillarMat.userData.tileMeters = 4.0;
+    const darkSteelMat = PBRMaterials.get('metal_plate_02', 1, 1, { tint: 0xb8c6d8 });
+    darkSteelMat.userData.tileMeters = 3.0;
     const hazardTex = TextureFactory.createHazardTexture(2, 1);
-
-    const floorMat = new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.74, metalness: 0.25 });
-    const grateMat = new THREE.MeshStandardMaterial({ map: grateTex, roughness: 0.45, metalness: 0.68 });
-    const wallMat = new THREE.MeshStandardMaterial({ map: wallTex, roughness: 0.55, metalness: 0.42 });
-    const extWallMat = new THREE.MeshStandardMaterial({ map: extWallTex, roughness: 0.62, metalness: 0.38 });
-    const pillarMat = new THREE.MeshStandardMaterial({ map: pillarTex, roughness: 0.48, metalness: 0.48 });
     const hazardMat = new THREE.MeshStandardMaterial({ map: hazardTex, roughness: 0.55, metalness: 0.36 });
-    const darkSteelMat = new THREE.MeshStandardMaterial({ color: 0x1b2434, roughness: 0.38, metalness: 0.74 });
     const sandbagMat = new THREE.MeshStandardMaterial({ color: 0x6e5f45, roughness: 0.9, metalness: 0.05 });
 
-    // Sol géant 260 x 260m
+    // Sol géant 260 x 260m (Asphalte PBR) + Dalles PBR par secteur
     const floor = new THREE.Mesh(new THREE.PlaneGeometry(260, 260), floorMat);
     floor.rotation.x = -Math.PI / 2;
     floor.receiveShadow = true;
     this.group.add(floor);
     this.raycastMeshes.push(floor);
+
+    const sectorPads = [
+      { x: 0, z: 0, w: 56, d: 56, set: 'hexagonal_concrete_paving', rx: 14, ry: 14, y: 0.014 },
+      { x: -55, z: 0, w: 54, d: 68, set: 'concrete_floor_worn_001', rx: 12, ry: 15, y: 0.015 },
+      { x: -104, z: 0, w: 44, d: 96, set: 'rocks_ground_02', rx: 9, ry: 19, y: 0.015 },
+      { x: 55, z: 0, w: 54, d: 68, set: 'large_grey_tiles', rx: 13, ry: 17, y: 0.015 },
+      { x: 104, z: 0, w: 44, d: 96, set: 'concrete_floor_worn_001', rx: 9, ry: 20, y: 0.014 },
+      { x: 0, z: -57, w: 80, d: 58, set: 'hangar_concrete_floor', rx: 16, ry: 12, y: 0.015 },
+      { x: 0, z: -106, w: 144, d: 40, set: 'concrete_block_wall', rx: 28, ry: 8, y: 0.014 },
+      { x: 0, z: 57, w: 80, d: 58, set: 'monastery_stone_floor', rx: 20, ry: 14, y: 0.015 },
+      { x: 0, z: 106, w: 144, d: 40, set: 'metal_plate', rx: 36, ry: 10, y: 0.015 }
+    ];
+    for (const pad of sectorPads) {
+      const m = new THREE.Mesh(
+        new THREE.PlaneGeometry(pad.w, pad.d),
+        PBRMaterials.get(pad.set, pad.rx, pad.ry)
+      );
+      m.rotation.x = -Math.PI / 2;
+      m.position.set(pad.x, pad.y, pad.z);
+      m.receiveShadow = true;
+      this.group.add(m);
+    }
 
     // Enceinte fortifiée extérieure ±130m
     const extH = 14;
@@ -393,7 +609,7 @@ export class ArenaMap {
         new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.45, side: THREE.DoubleSide })
       );
       ring.rotation.x = -Math.PI / 2;
-      ring.position.set(0, 0.02, -2);
+      ring.position.set(0, 0.028, -2);
       this.group.add(ring);
     }
 
@@ -470,6 +686,12 @@ export class ArenaMap {
     for (const [tx, tz] of [[-44, -18], [-44, 18], [-68, -18], [-68, 18]]) {
       this._buildTeslaCoil(tx, 0, tz, darkSteelMat);
     }
+    this._buildTeslaArcNetwork([
+      [new THREE.Vector3(-44, 8.3, -18), new THREE.Vector3(-44, 8.3, 18)],
+      [new THREE.Vector3(-68, 8.3, -18), new THREE.Vector3(-68, 8.3, 18)],
+      [new THREE.Vector3(-44, 8.3, -18), new THREE.Vector3(-68, 8.3, -18)],
+      [new THREE.Vector3(-44, 8.3, 18), new THREE.Vector3(-68, 8.3, 18)]
+    ]);
     for (const gz of [-14, 14]) {
       this._buildGenerator(-56, 0, gz, darkSteelMat, hazardMat);
     }
@@ -667,6 +889,36 @@ export class ArenaMap {
     this._buildPerkMachine('speed_cola', new THREE.Vector3(42.0, 0, 31.0), Math.PI);
     this._buildPerkMachine('double_tap', new THREE.Vector3(-34.0, 0, -80.0), Math.PI / 2);
     this._buildPerkMachine('stamin_up', new THREE.Vector3(34.0, 0, 80.0), -Math.PI / 2);
+    this._buildPerkMachine('deadshot', new THREE.Vector3(108.0, 0, -36.0), 0);
+    this._buildPerkMachine('electric_cherry', new THREE.Vector3(-105.0, 0, -36.0), 0);
+
+    // =========================================================================
+    // 12B. TÉLÉPORTEURS QUANTIQUES 115, PIÈGES TACTIQUES & RELAIS DE CONTRAT
+    // =========================================================================
+    this._buildArrivalPad(0, 0, 6, darkSteelMat);
+    this._buildTeleporter('tp_west', 'Téléporteur Mines 115', -110, 0, 0, this.teleportPadPos, darkSteelMat);
+    this._buildTeleporter('tp_east', 'Téléporteur Observatoire', 110, 0, 22, this.teleportPadPos, darkSteelMat);
+    this._buildTeleporter('tp_north', 'Téléporteur Bastion Nord', 0, 0, -110, this.teleportPadPos, darkSteelMat);
+    this._buildTeleporter('tp_south', 'Téléporteur Bassin Omega', 0, 0, 102, this.teleportPadPos, darkSteelMat);
+
+    this._buildTrap('trap_tesla', 'Piège Arc Tesla (Porte Ouest)', {
+      switchPos: new THREE.Vector3(-32, 0, 0),
+      consolePos: new THREE.Vector3(-31.2, 0, -5.2),
+      center: new THREE.Vector3(-28, 0, 0),
+      minX: -30.5, maxX: -25.5, minZ: -4.2, maxZ: 4.2,
+      axis: 'z',
+      colorHex: 0x00f0ff
+    }, darkSteelMat);
+    this._buildTrap('trap_laser', 'Piège Laser Plasma (Porte Sud)', {
+      switchPos: new THREE.Vector3(0, 0, 32),
+      consolePos: new THREE.Vector3(5.2, 0, 31.2),
+      center: new THREE.Vector3(0, 0, 28),
+      minX: -4.2, maxX: 4.2, minZ: 25.5, maxZ: 30.5,
+      axis: 'x',
+      colorHex: 0xff2a55
+    }, darkSteelMat);
+
+    this._buildRelayZones();
 
     this._buildWallBuy('smg', new THREE.Vector3(-27.3, 1.8, 12.0), Math.PI / 2);
     this._buildWallBuy('shotgun', new THREE.Vector3(27.3, 1.8, -12.0), -Math.PI / 2);
@@ -678,6 +930,8 @@ export class ArenaMap {
     // 13. TONNEAUX EXPLOSIFS RÉPARTIS SUR LES 9 SECTEURS
     // =========================================================================
     this._buildBarrels();
+    this._finalizeStaticBatches();
+    this._buildColliderGrid();
   }
 
   _buildGrandBoulevard(signX, signZ, wallMat, pillarMat, sandbagMat) {
@@ -782,9 +1036,8 @@ export class ArenaMap {
     floorRing.position.set(0, 0.03, 0.35);
     g.add(floorRing);
 
-    const light = new THREE.PointLight(0x22ff88, 2.2, 14, 1.5);
-    light.position.set(0, 2.4, 0.6);
-    g.add(light);
+    const light = this._registerVirtualLight(0, 2.4, 0.6, 0x22ff88, 2.2, 14, 1.5, 3.0, g);
+    void light;
 
     this.group.add(g);
     this.raycastMeshes.push(desk);
@@ -810,7 +1063,7 @@ export class ArenaMap {
     g.position.set(x, y, z);
     g.rotation.set(0.08, rotY, -0.14);
 
-    const hullMat = new THREE.MeshStandardMaterial({ color: 0x2b3629, roughness: 0.65, metalness: 0.38 });
+    const hullMat = PBRMaterials.get('green_metal_rust', 2, 2, { tint: 0xb8ccb4 });
     const glassMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.15, metalness: 0.8, transparent: true, opacity: 0.42 });
     const fireMat = new THREE.MeshStandardMaterial({ color: 0xff6600, emissive: 0xff3b00, emissiveIntensity: 2.2 });
 
@@ -839,12 +1092,26 @@ export class ArenaMap {
       g.add(blade);
     }
 
-    // Braises incandescentes du moteur
+    // Braises incandescentes & panache animé du moteur
     const ember = new THREE.Mesh(new THREE.DodecahedronGeometry(0.55, 0), fireMat);
     ember.position.set(0.8, 1.9, 0.5);
-    const fireLight = new THREE.PointLight(0xff5500, 2.6, 14, 1.6);
-    fireLight.position.set(1.2, 2.4, 0.5);
-    g.add(ember, fireLight);
+    const fireLight = this._registerVirtualLight(1.2, 2.4, 0.5, 0xff5500, 2.6, 14, 1.6, 3.4, g);
+    void fireLight;
+    g.add(ember);
+
+    const sparkMat = new THREE.MeshBasicMaterial({ color: 0xff8c1a, transparent: true, opacity: 0.85 });
+    for (let i = 0; i < 14; i++) {
+      const sp = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 0.14), sparkMat);
+      const basePos = new THREE.Vector3(0.8 + (Math.random() - 0.5) * 0.9, 2.0, 0.5 + (Math.random() - 0.5) * 0.9);
+      sp.position.copy(basePos);
+      g.add(sp);
+      this.heliEmbers.push({
+        mesh: sp,
+        basePos,
+        phase: Math.random() * 5,
+        speed: 1.4 + Math.random() * 1.4
+      });
+    }
 
     this.group.add(g);
     this.raycastMeshes.push(cabin);
@@ -855,6 +1122,22 @@ export class ArenaMap {
       isWall: true
     });
     this.minimapRects.push({ x: x - 2.4, z: z - 3.4, w: 4.8, d: 7.4, color: '#4d5d43' });
+  }
+
+  _buildTeslaArcNetwork(pairs) {
+    const segs = 10;
+    for (const [start, end] of pairs) {
+      const pts = [];
+      for (let i = 0; i <= segs; i++) {
+        pts.push(new THREE.Vector3().lerpVectors(start, end, i / segs));
+      }
+      const geo = new THREE.BufferGeometry().setFromPoints(pts);
+      const mat = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.9 });
+      const line = new THREE.Line(geo, mat);
+      line.visible = false;
+      this.group.add(line);
+      this.teslaBolts.push({ line, start: start.clone(), end: end.clone(), segs });
+    }
   }
 
   _buildTeslaCoil(x, y, z, metalMat) {
@@ -896,14 +1179,14 @@ export class ArenaMap {
   _buildCrystalCluster(x, y, z, scale, colorInt) {
     const g = new THREE.Group();
     g.position.set(x, y, z);
-    const rockMat = new THREE.MeshStandardMaterial({ color: 0x161c26, roughness: 0.9 });
-    const crysMat = new THREE.MeshStandardMaterial({
+    const rockMat = this._getCachedStdMat('crys_rock', () => new THREE.MeshStandardMaterial({ color: 0x161c26, roughness: 0.9 }));
+    const crysMat = this._getCachedStdMat(`crys_${colorInt}`, () => new THREE.MeshStandardMaterial({
       color: colorInt,
       emissive: colorInt,
       emissiveIntensity: 1.65,
       roughness: 0.16,
       metalness: 0.3
-    });
+    }));
 
     const mound = new THREE.Mesh(new THREE.DodecahedronGeometry(1.8 * scale, 0), rockMat);
     mound.scale.y = 0.55;
@@ -978,7 +1261,8 @@ export class ArenaMap {
       rail.position.set(0, 0.07, rz);
       this.group.add(rail);
     }
-    const locoMat = new THREE.MeshStandardMaterial({ color: 0x222c3a, roughness: 0.42, metalness: 0.72 });
+    const locoMat = PBRMaterials.get('metal_plate', 1, 1, { tint: 0x8ea0b8 });
+    locoMat.userData.tileMeters = 3.2;
     const headlightMat = new THREE.MeshStandardMaterial({ color: 0xfff3c4, emissive: 0xfacc15, emissiveIntensity: 2.0 });
 
     const chassis = this._addBox(x, 1.65, z, 18.0, 2.7, 3.4, locoMat, { isWall: true, minimapColor: '#475569' });
@@ -995,7 +1279,7 @@ export class ArenaMap {
     const g = new THREE.Group();
     g.position.set(x, y, z);
     g.rotation.y = rotY;
-    const oliveMat = new THREE.MeshStandardMaterial({ color: 0x384634, roughness: 0.68, metalness: 0.32 });
+    const oliveMat = PBRMaterials.get('green_metal_rust', 2, 2, { tint: 0xb2c2a8 });
     const wheelMat = new THREE.MeshStandardMaterial({ color: 0x11151c, roughness: 0.9 });
 
     const hull = new THREE.Mesh(new THREE.BoxGeometry(3.0, 1.65, 6.4), oliveMat);
@@ -1105,7 +1389,7 @@ export class ArenaMap {
 
   _buildNeonPillar(x, y, z, pillarMat, neonHex) {
     this._addBox(x, 3.6, z, 2.6, 7.2, 2.6, pillarMat, { isWall: true });
-    const stripMat = new THREE.MeshBasicMaterial({ color: neonHex });
+    const stripMat = this._getCachedBasicMat(neonHex, 'strip');
     for (const [sx, sz] of [[-1.33, 0], [1.33, 0], [0, -1.33], [0, 1.33]]) {
       const strip = new THREE.Mesh(new THREE.BoxGeometry(0.14, 6.2, 0.14), stripMat);
       strip.position.set(x + sx, 3.6, z + sz);
@@ -1114,8 +1398,8 @@ export class ArenaMap {
   }
 
   _buildStreetLamp(x, y, z, glowHex) {
-    const poleMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.75, roughness: 0.35 });
-    const bulbMat = new THREE.MeshBasicMaterial({ color: glowHex });
+    const poleMat = this._getCachedStdMat('lamp_pole', () => new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.75, roughness: 0.35 }));
+    const bulbMat = this._getCachedBasicMat(glowHex, 'bulb');
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.10, 0.16, 5.8, 8), poleMat);
     pole.position.set(x, 2.9, z);
     const head = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.22, 0.45), poleMat);
@@ -1137,7 +1421,7 @@ export class ArenaMap {
       })
     );
     pool.rotation.x = -Math.PI / 2;
-    pool.position.set(x, 0.025, z);
+    pool.position.set(x, 0.032, z);
     this.group.add(pool);
     this.minimapRects.push({ x: x - w / 2, z: z - d / 2, w, d, color: '#0d9488' });
   }
@@ -1208,10 +1492,7 @@ export class ArenaMap {
     };
     this.colliders.push(winCollider);
 
-    const woodMat = new THREE.MeshStandardMaterial({
-      map: TextureFactory.createWoodTexture(),
-      roughness: 0.82
-    });
+    const woodMat = PBRMaterials.get('weathered_planks', 1, 1);
     const plankMeshes = [];
     for (let i = 0; i < 5; i++) {
       const len = 3.2;
@@ -1243,13 +1524,12 @@ export class ArenaMap {
   }
 
   _buildDoor(id, label, cost, cx, cz, w, h, d, connects) {
-    const doorMat = new THREE.MeshStandardMaterial({
-      color: 0x3b1f22,
-      emissive: 0x5c1118,
-      emissiveIntensity: 0.45,
-      roughness: 0.45,
-      metalness: 0.65
+    const doorMat = PBRMaterials.get('painted_metal_shutter', 1, 1, {
+      tint: 0x8a3a42,
+      emissive: 0x4a0e14,
+      emissiveIntensity: 0.42
     });
+    doorMat.userData.tileMeters = 3.2;
     const { mesh, collider } = this._addBox(cx, h / 2, cz, w, h, d, doorMat, {
       isWall: true,
       minimapColor: '#ef4444'
@@ -1292,7 +1572,8 @@ export class ArenaMap {
   }
 
   _buildContainer(x, _y, z, w, h, d, colorInt) {
-    const mat = new THREE.MeshStandardMaterial({ color: colorInt, roughness: 0.6, metalness: 0.38 });
+    const mat = PBRMaterials.get('corrugated_iron_02', 1, 1, { tint: colorInt || 0x4a6b8a });
+    mat.userData.tileMeters = 3.0;
     this._addBox(x, h / 2, z, w, h, d, mat, { isWall: true, minimapColor: '#334155' });
   }
 
@@ -1379,7 +1660,8 @@ export class ArenaMap {
 
   _buildMysteryBox(x, y, z) {
     this.mysteryBox.pos.set(x, y, z);
-    const woodMat = new THREE.MeshStandardMaterial({ map: TextureFactory.createWoodTexture(), roughness: 0.72 });
+    const woodMat = PBRMaterials.get('weathered_planks', 1, 1);
+    woodMat.userData.tileMeters = 2.2;
     const trimMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, emissive: 0xb45309, emissiveIntensity: 0.75, metalness: 0.6 });
 
     const base = this._addBox(x, 0.48, z, 2.8, 0.96, 1.4, woodMat, { isWall: true, minimapColor: '#facc15' });
@@ -1403,9 +1685,7 @@ export class ArenaMap {
     this.group.add(beam);
     this.mysteryBox.beamMesh = beam;
 
-    const light = new THREE.PointLight(0x38bdf8, 2.6, 16, 1.5);
-    light.position.set(x, 2.3, z);
-    this.group.add(light);
+    const light = this._registerVirtualLight(x, 2.3, z, 0x38bdf8, 2.6, 16, 1.5, 3.4);
     this.mysteryBox.light = light;
   }
 
@@ -1460,9 +1740,7 @@ export class ArenaMap {
     g.add(body, cap, screen, crest);
     this.group.add(g);
 
-    const light = new THREE.PointLight(cfg.int, 1.7, 11, 1.5);
-    light.position.set(pos.x, pos.y + 2.6, pos.z);
-    this.group.add(light);
+    const light = this._registerVirtualLight(pos.x, pos.y + 2.6, pos.z, cfg.int, 1.7, 11, 1.5, 2.6);
 
     this.raycastMeshes.push(body);
     this.colliders.push({
@@ -1504,9 +1782,7 @@ export class ArenaMap {
     weapon3D.rotation.y = -Math.PI / 2;
     wbGroup.add(weapon3D);
 
-    const wallLight = new THREE.PointLight(0x38bdf8, 0.95, 6.0, 1.6);
-    wallLight.position.set(0, 0.15, 0.55);
-    wbGroup.add(wallLight);
+    this._registerVirtualLight(0, 0.15, 0.55, 0x38bdf8, 0.95, 6.0, 1.6, 1.8, wbGroup);
 
     this.group.add(wbGroup);
     this.wallBuys.push({
@@ -1519,9 +1795,184 @@ export class ArenaMap {
     });
   }
 
+  _buildArrivalPad(x, y, z, metalMat) {
+    const pad = new THREE.Mesh(new THREE.CylinderGeometry(2.3, 2.5, 0.14, 24), metalMat);
+    pad.position.set(x, y + 0.07, z);
+    pad.receiveShadow = true;
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(1.85, 2.25, 32),
+      new THREE.MeshBasicMaterial({ color: 0x00f0ff, transparent: true, opacity: 0.7, side: THREE.DoubleSide })
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.set(x, y + 0.15, z);
+    this.group.add(pad, ring);
+    this.arrivalRing = ring;
+  }
+
+  _buildTeleporter(id, label, x, y, z, destPos, metalMat) {
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
+
+    const pad = new THREE.Mesh(new THREE.CylinderGeometry(2.0, 2.2, 0.22, 24), metalMat);
+    pad.position.y = 0.11;
+    pad.receiveShadow = true;
+    g.add(pad);
+
+    const coreMat = new THREE.MeshStandardMaterial({
+      color: 0x00f0ff,
+      emissive: 0x00d8ff,
+      emissiveIntensity: 1.8,
+      transparent: true,
+      opacity: 0.65
+    });
+    const ringMesh = new THREE.Mesh(new THREE.TorusGeometry(1.85, 0.09, 10, 32), coreMat);
+    ringMesh.rotation.x = Math.PI / 2;
+    ringMesh.position.y = 0.28;
+    g.add(ringMesh);
+
+    const portalArch = new THREE.Mesh(new THREE.TorusGeometry(2.0, 0.11, 10, 28, Math.PI), metalMat);
+    portalArch.position.y = 1.65;
+    g.add(portalArch);
+
+    const coreMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.45, 1.45, 3.2, 18, 1, true),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false })
+    );
+    coreMesh.position.y = 1.7;
+    g.add(coreMesh);
+
+    const light = this._registerVirtualLight(0, 2.2, 0, 0x00f0ff, 2.2, 14, 1.5, 3.2, g);
+
+    this.group.add(g);
+    this.minimapRects.push({ x: x - 1.8, z: z - 1.8, w: 3.6, d: 3.6, color: '#00f0ff' });
+
+    this.teleporters.push({
+      id,
+      label,
+      pos: new THREE.Vector3(x, y, z),
+      dest: destPos.clone(),
+      cooldown: 0,
+      ringMesh,
+      coreMesh,
+      coreMat,
+      light
+    });
+  }
+
+  _buildTrap(id, label, cfg, metalMat) {
+    const g = new THREE.Group();
+    const { switchPos, consolePos, center, minX, maxX, minZ, maxZ, axis, colorHex } = cfg;
+
+    // Borne latérale pour ne jamais obstruer le passage
+    const post = this._addBox(consolePos.x, 0.85, consolePos.z, 0.72, 1.7, 0.72, metalMat, { isWall: true, minimapColor: '#f59e0b' });
+    post.mesh.userData.isTrapSwitch = id;
+
+    const statusMat = new THREE.MeshStandardMaterial({
+      color: 0xfacc15,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 1.8
+    });
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.18, 10, 8), statusMat);
+    bulb.position.set(consolePos.x, 1.85, consolePos.z);
+    g.add(bulb);
+
+    // Groupe des faisceaux / arcs actifs dans l'ouverture du portail
+    const beamGroup = new THREE.Group();
+    beamGroup.visible = false;
+    const beams = [];
+    const beamMat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.85 });
+
+    for (let i = 0; i < 4; i++) {
+      const h = 0.65 + i * 0.82;
+      if (axis === 'z') {
+        const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 7.6, 8), beamMat);
+        bar.rotation.x = Math.PI / 2;
+        bar.position.set(center.x, h, center.z);
+        beamGroup.add(bar);
+        beams.push({ mesh: bar, baseY: h, phase: i * 1.1 });
+      } else {
+        const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 7.6, 8), beamMat);
+        bar.rotation.z = Math.PI / 2;
+        bar.position.set(center.x, h, center.z);
+        beamGroup.add(bar);
+        beams.push({ mesh: bar, baseY: h, phase: i * 1.1 });
+      }
+    }
+
+    const trapLight = this._registerVirtualLight(center.x, 2.4, center.z, colorHex, 0, 14, 1.5, 0);
+    g.add(beamGroup);
+    this.group.add(g);
+
+    this.traps.push({
+      id,
+      label,
+      cost: 1000,
+      pos: switchPos.clone(),
+      consolePos: consolePos.clone(),
+      center: center.clone(),
+      minX,
+      maxX,
+      minZ,
+      maxZ,
+      axis,
+      colorHex,
+      activeTimer: 0,
+      cooldownTimer: 0,
+      duration: 22,
+      cooldown: 35,
+      tickTimer: 0,
+      beamGroup,
+      beams,
+      light: trapLight,
+      statusMat
+    });
+  }
+
+  _buildRelayZones() {
+    const spots = [
+      { id: 'relay_courtyard', zoneId: 'courtyard', label: 'Relais Esplanade Alpha', x: 0, z: 14 },
+      { id: 'relay_west', zoneId: 'west', label: 'Relais Centrale Tesla', x: -52, z: 0 },
+      { id: 'relay_east', zoneId: 'east', label: 'Relais Labo Cryo-115', x: 50, z: -6 },
+      { id: 'relay_north', zoneId: 'north', label: 'Relais Hangar Blindé', x: 0, z: -40 }
+    ];
+
+    for (const s of spots) {
+      const ringMesh = new THREE.Mesh(
+        new THREE.RingGeometry(5.1, 5.5, 44),
+        new THREE.MeshBasicMaterial({ color: 0x22ff88, transparent: true, opacity: 0.78, side: THREE.DoubleSide })
+      );
+      ringMesh.rotation.x = -Math.PI / 2;
+      ringMesh.position.set(s.x, 0.045, s.z);
+      ringMesh.visible = false;
+
+      const beaconMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.16, 0.28, 18, 12, 1, true),
+        new THREE.MeshBasicMaterial({ color: 0x22ff88, transparent: true, opacity: 0.26, side: THREE.DoubleSide, depthWrite: false })
+      );
+      beaconMesh.position.set(s.x, 9, s.z);
+      beaconMesh.visible = false;
+
+      const light = this._registerVirtualLight(s.x, 2.2, s.z, 0x22ff88, 0, 14, 1.5, 0);
+
+      this.group.add(ringMesh, beaconMesh);
+      this.relayZones.push({
+        id: s.id,
+        zoneId: s.zoneId,
+        label: s.label,
+        pos: new THREE.Vector3(s.x, 0, s.z),
+        radius: 5.5,
+        active: false,
+        ringMesh,
+        beaconMesh,
+        light
+      });
+    }
+  }
+
   _buildBarrels() {
     const barrelTex = TextureFactory.createBarrelTexture();
     const barrelMat = new THREE.MeshStandardMaterial({ map: barrelTex, roughness: 0.42, metalness: 0.32 });
+    const sharedBarrelGeo = new THREE.CylinderGeometry(0.52, 0.52, 1.38, 14);
     const barrelCoords = [
       [-18, 0, -6], [18, 0, 6],
       [-50, 0, -8], [-50, 0, 8], [-100, 0, -14], [-100, 0, 14],
@@ -1532,8 +1983,7 @@ export class ArenaMap {
     ];
 
     barrelCoords.forEach(([x, y, z], index) => {
-      const geo = new THREE.CylinderGeometry(0.52, 0.52, 1.38, 14);
-      const mesh = new THREE.Mesh(geo, barrelMat.clone());
+      const mesh = new THREE.Mesh(sharedBarrelGeo, barrelMat);
       mesh.position.set(x, y + 0.69, z);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
@@ -1550,6 +2000,162 @@ export class ArenaMap {
         respawnCounter: 0
       });
     });
+    this._barrelsDirty = true;
+  }
+
+  markBarrelsDirty() {
+    this._barrelsDirty = true;
+  }
+
+  getAliveBarrelMeshes() {
+    if (this._barrelsDirty) {
+      this._aliveBarrelMeshes.length = 0;
+      for (let i = 0; i < this.barrels.length; i++) {
+        if (this.barrels[i].alive) this._aliveBarrelMeshes.push(this.barrels[i].mesh);
+      }
+      this._barrelsDirty = false;
+    }
+    return this._aliveBarrelMeshes;
+  }
+
+  _finalizeStaticBatches() {
+    const exemptSet = new Set();
+    const markExempt = (obj) => {
+      if (!obj) return;
+      obj.traverse((child) => exemptSet.add(child));
+    };
+
+    markExempt(this.milkyWayDome);
+    markExempt(this.sporesPoints);
+    markExempt(this.moonMesh);
+    for (const c of this.beaconCones) markExempt(c);
+    markExempt(this.armoryCrystal);
+    markExempt(this.armoryRing);
+    markExempt(this.arrivalRing);
+    markExempt(this.papRing);
+    for (const r of this.papRollers) markExempt(r);
+    for (const f of this.fans) markExempt(f);
+    for (const r of this.reactorRings) markExempt(r);
+    markExempt(this.radarDish);
+    markExempt(this.powerLever);
+    for (const t of this.teslaArcs) markExempt(t);
+    for (const tb of this.teslaBolts) markExempt(tb.line);
+    for (const e of this.heliEmbers) markExempt(e.mesh);
+    for (const d of this.doors) markExempt(d.mesh);
+    for (const b of this.barricades) {
+      for (const pm of b.plankMeshes) markExempt(pm);
+    }
+    for (const b of this.barrels) markExempt(b.mesh);
+    for (const rp of this.radioPosts) {
+      markExempt(rp.dishMesh);
+      markExempt(rp.floorRing);
+    }
+    for (const pm of this.perkMachines) markExempt(pm.crest);
+    for (const tp of this.teleporters) {
+      markExempt(tp.ringMesh);
+      markExempt(tp.coreMesh);
+    }
+    for (const tr of this.traps) markExempt(tr.beamGroup);
+    for (const rz of this.relayZones) {
+      markExempt(rz.ringMesh);
+      markExempt(rz.beaconMesh);
+    }
+    markExempt(this.mysteryBox.lidGroup);
+    markExempt(this.mysteryBox.beamMesh);
+
+    this.group.updateMatrixWorld(true);
+    const raycastSet = new Set(this.raycastMeshes);
+    const buckets = new Map();
+    const worldPos = new THREE.Vector3();
+
+    this.group.traverse((obj) => {
+      if (!obj.isMesh || exemptSet.has(obj)) return;
+      if (Array.isArray(obj.material) || !obj.material || obj.material.transparent) return;
+
+      worldPos.setFromMatrixPosition(obj.matrixWorld);
+      const sx = Math.max(-1, Math.min(1, Math.round(worldPos.x / 76)));
+      const sz = Math.max(-1, Math.min(1, Math.round(worldPos.z / 76)));
+      const isRc = raycastSet.has(obj) ? 1 : 0;
+      const castS = obj.castShadow ? 1 : 0;
+      const key = `${obj.material.uuid}|${sx},${sz}|${isRc}|${castS}`;
+      let bucket = buckets.get(key);
+      if (!bucket) {
+        bucket = { material: obj.material, isRc: isRc === 1, castShadow: castS === 1, meshes: [] };
+        buckets.set(key, bucket);
+      }
+      bucket.meshes.push(obj);
+    });
+
+    for (const bucket of buckets.values()) {
+      if (bucket.meshes.length < 2) continue;
+      const geos = [];
+      for (const m of bucket.meshes) {
+        const g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
+        g.applyMatrix4(m.matrixWorld);
+        if (!g.attributes.normal) g.computeVertexNormals();
+        if (!g.attributes.uv) {
+          g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+        }
+        for (const attr of Object.keys(g.attributes)) {
+          if (attr !== 'position' && attr !== 'normal' && attr !== 'uv') {
+            g.deleteAttribute(attr);
+          }
+        }
+        g.morphAttributes = {};
+        geos.push(g);
+      }
+
+      const mergedGeo = mergeGeometries(geos, false);
+      for (const g of geos) g.dispose();
+      if (!mergedGeo) continue;
+
+      mergedGeo.computeBoundingBox();
+      mergedGeo.computeBoundingSphere();
+
+      const mergedMesh = new THREE.Mesh(mergedGeo, bucket.material);
+      mergedMesh.castShadow = bucket.castShadow;
+      mergedMesh.receiveShadow = true;
+      mergedMesh.matrixAutoUpdate = false;
+      mergedMesh.updateMatrix();
+      this.group.add(mergedMesh);
+
+      for (const m of bucket.meshes) {
+        if (m.parent) m.parent.remove(m);
+        raycastSet.delete(m);
+      }
+      if (bucket.isRc) {
+        raycastSet.add(mergedMesh);
+      }
+    }
+
+    this.raycastMeshes = Array.from(raycastSet);
+  }
+
+  _cellKey(cx, cz) {
+    return (cx + 32) * 64 + (cz + 32);
+  }
+
+  _buildColliderGrid() {
+    this.colliderGrid.clear();
+    const cs = this.colliderGridCell;
+    for (let i = 0; i < this.colliders.length; i++) {
+      const c = this.colliders[i];
+      const minCX = Math.floor(c.minX / cs);
+      const maxCX = Math.floor(c.maxX / cs);
+      const minCZ = Math.floor(c.minZ / cs);
+      const maxCZ = Math.floor(c.maxZ / cs);
+      for (let cx = minCX; cx <= maxCX; cx++) {
+        for (let cz = minCZ; cz <= maxCZ; cz++) {
+          const k = this._cellKey(cx, cz);
+          let arr = this.colliderGrid.get(k);
+          if (!arr) {
+            arr = [];
+            this.colliderGrid.set(k, arr);
+          }
+          arr.push(c);
+        }
+      }
+    }
   }
 
   _buildNavGraph() {
@@ -1616,7 +2222,45 @@ export class ArenaMap {
       { id: 'd_se', zone: 'east', pos: new THREE.Vector3(58, 0, 34), neighbors: ['e_se', 'blvd_se'], door: 'door_se' },
       { id: 'blvd_se', zone: 'south', pos: new THREE.Vector3(58, 0, 58), neighbors: ['d_se', 's_se'] }
     ];
+    this.navNodes.forEach((n, idx) => { n.idx = idx; });
     this.navMap = new Map(this.navNodes.map((n) => [n.id, n]));
+    this._rebuildNavTable();
+  }
+
+  _rebuildNavTable() {
+    const nCount = this.navNodes.length;
+    this.navNextHopGrid = new Array(nCount * nCount).fill(null);
+    const closedDoors = new Set();
+    for (const d of this.doors) {
+      if (!d.open) closedDoors.add(d.id);
+    }
+
+    for (let sIdx = 0; sIdx < nCount; sIdx++) {
+      const start = this.navNodes[sIdx];
+      const visited = new Set([start.id]);
+      const queue = [];
+      for (const nbId of start.neighbors) {
+        const nb = this.navMap.get(nbId);
+        if (!nb || (nb.door && closedDoors.has(nb.door))) continue;
+        visited.add(nbId);
+        queue.push({ id: nbId, firstHop: nb });
+        this.navNextHopGrid[sIdx * nCount + nb.idx] = nb.pos;
+      }
+
+      let qHead = 0;
+      while (qHead < queue.length) {
+        const cur = queue[qHead++];
+        const node = this.navMap.get(cur.id);
+        for (const nbId of node.neighbors) {
+          if (visited.has(nbId)) continue;
+          const nb = this.navMap.get(nbId);
+          if (!nb || (nb.door && closedDoors.has(nb.door))) continue;
+          visited.add(nbId);
+          this.navNextHopGrid[sIdx * nCount + nb.idx] = cur.firstHop.pos;
+          queue.push({ id: nbId, firstHop: cur.firstHop });
+        }
+      }
+    }
   }
 
   getZoneIdAt(x, z) {
@@ -1684,49 +2328,32 @@ export class ArenaMap {
   findNextWaypoint(fromPos, toPos) {
     const fromZone = this.getZoneIdAt(fromPos.x, fromPos.z);
     const toZone = this.getZoneIdAt(toPos.x, toPos.z);
-    if (fromZone === toZone && fromPos.distanceTo(toPos) < 28) {
+    const fdx = fromPos.x - toPos.x;
+    const fdz = fromPos.z - toPos.z;
+    if (fromZone === toZone && (fdx * fdx + fdz * fdz) < 784) {
       return toPos;
     }
 
-    const nearestNode = (p) => {
-      let best = null;
-      let bestD = Infinity;
-      for (const n of this.navNodes) {
-        const d = Math.hypot(p.x - n.pos.x, p.z - n.pos.z);
-        if (d < bestD) {
-          bestD = d;
-          best = n;
-        }
+    const nCount = this.navNodes.length;
+    let startIdx = -1;
+    let goalIdx = -1;
+    let bestStartD = Infinity;
+    let bestGoalD = Infinity;
+    for (let i = 0; i < nCount; i++) {
+      const nPos = this.navNodes[i].pos;
+      const ds = (fromPos.x - nPos.x) * (fromPos.x - nPos.x) + (fromPos.z - nPos.z) * (fromPos.z - nPos.z);
+      if (ds < bestStartD) {
+        bestStartD = ds;
+        startIdx = i;
       }
-      return best;
-    };
-
-    const start = nearestNode(fromPos);
-    const goal = nearestNode(toPos);
-    if (!start || !goal || start.id === goal.id) return toPos;
-
-    const closedDoors = new Set(this.doors.filter((d) => !d.open).map((d) => d.id));
-    const queue = [[start.id]];
-    const visited = new Set([start.id]);
-
-    while (queue.length > 0) {
-      const path = queue.shift();
-      const currId = path[path.length - 1];
-      if (currId === goal.id) {
-        const nextId = path[1] || goal.id;
-        return this.navMap.get(nextId)?.pos || toPos;
-      }
-      const node = this.navMap.get(currId);
-      for (const nbId of node.neighbors) {
-        if (visited.has(nbId)) continue;
-        const nb = this.navMap.get(nbId);
-        if (!nb) continue;
-        if (nb.door && closedDoors.has(nb.door)) continue;
-        visited.add(nbId);
-        queue.push([...path, nbId]);
+      const dg = (toPos.x - nPos.x) * (toPos.x - nPos.x) + (toPos.z - nPos.z) * (toPos.z - nPos.z);
+      if (dg < bestGoalD) {
+        bestGoalD = dg;
+        goalIdx = i;
       }
     }
-    return toPos;
+    if (startIdx === -1 || goalIdx === -1 || startIdx === goalIdx) return toPos;
+    return this.navNextHopGrid[startIdx * nCount + goalIdx] || toPos;
   }
 
   openDoor(doorId) {
@@ -1736,6 +2363,7 @@ export class ArenaMap {
     d.collider.disabled = true;
     const idx = this.raycastMeshes.indexOf(d.mesh);
     if (idx !== -1) this.raycastMeshes.splice(idx, 1);
+    this._rebuildNavTable();
     return true;
   }
 
@@ -1759,9 +2387,19 @@ export class ArenaMap {
       pm.light.intensity = active ? 1.8 : 0.35;
       pm.screenMat.emissiveIntensity = active ? 1.6 : 0.2;
     }
+    for (const tb of this.teslaBolts) {
+      tb.line.visible = this.powerOn;
+    }
+    for (const tp of this.teleporters) {
+      const active = this.powerOn && tp.cooldown <= 0;
+      tp.light.intensity = active ? 2.4 : (this.powerOn ? 0.6 : 0.2);
+      tp.coreMat.emissiveIntensity = active ? 1.8 : 0.25;
+      tp.coreMesh.visible = this.powerOn;
+    }
     if (this.hemiLight) {
       this.hemiLight.intensity = this.powerOn ? 1.65 : 1.25;
     }
+    this._lightCullAccum = 99;
   }
 
   damagePlank(barricadeId) {
@@ -1787,11 +2425,11 @@ export class ArenaMap {
     }
   }
 
-  triggerMysteryBox(chosenWeaponId) {
+  triggerMysteryBox(chosenWeaponId, isFireSale = false) {
     const mb = this.mysteryBox;
     if (mb.state !== 'IDLE') return false;
     mb.state = 'ROLLING';
-    mb.timer = 3.2;
+    mb.timer = isFireSale ? 1.8 : 3.2;
     mb.chosenWeaponId = chosenWeaponId;
     if (mb.weaponPreview) {
       this.group.remove(mb.weaponPreview);
@@ -1889,6 +2527,21 @@ export class ArenaMap {
     this.mysteryBox.state = 'IDLE';
     this.mysteryBox.timer = 0;
     this.mysteryBox.chosenWeaponId = null;
+
+    for (const tp of this.teleporters) {
+      tp.cooldown = 0;
+    }
+    for (const tr of this.traps) {
+      tr.activeTimer = 0;
+      tr.cooldownTimer = 0;
+      tr.tickTimer = 0;
+      tr.beamGroup.visible = false;
+      tr.light.intensity = 0;
+      tr.statusMat.color.setHex(0xfacc15);
+      tr.statusMat.emissive.setHex(0xf59e0b);
+    }
+    this._rebuildNavTable();
+    this._lightCullAccum = 99;
   }
 
   resetBarrels() {
@@ -1898,9 +2551,11 @@ export class ArenaMap {
       b.respawnCounter = 0;
       b.mesh.visible = true;
     }
+    this._barrelsDirty = true;
   }
 
   tickWaveBarrels() {
+    let changed = false;
     for (const b of this.barrels) {
       if (!b.alive) {
         b.respawnCounter++;
@@ -1909,9 +2564,11 @@ export class ArenaMap {
           b.hp = 40;
           b.respawnCounter = 0;
           b.mesh.visible = true;
+          changed = true;
         }
       }
     }
+    if (changed) this._barrelsDirty = true;
   }
 
   setActiveRelay(indexOrNull) {
@@ -1919,7 +2576,10 @@ export class ArenaMap {
       const isActive = indexOrNull === idx;
       z.active = isActive;
       z.ringMesh.visible = isActive;
+      if (z.beaconMesh) z.beaconMesh.visible = isActive;
+      if (z.light) z.light.intensity = isActive ? 2.4 : 0;
     });
+    this._lightCullAccum = 99;
   }
 
   getActiveRelay() {
@@ -1929,7 +2589,8 @@ export class ArenaMap {
   getFloorHeight(x, z, currentY) {
     let bestY = 0;
 
-    for (const r of this.ramps) {
+    for (let i = 0; i < this.ramps.length; i++) {
+      const r = this.ramps[i];
       if (x >= r.minX - 0.15 && x <= r.maxX + 0.15 && z >= r.minZ - 0.15 && z <= r.maxZ + 0.15) {
         const coord = r.axis === 'x' ? x : z;
         const t = Math.max(0, Math.min(1, (coord - r.start) / (r.end - r.start)));
@@ -1940,11 +2601,18 @@ export class ArenaMap {
       }
     }
 
-    for (const c of this.colliders) {
-      if (c.isWall || c.disabled) continue;
-      if (x >= c.minX && x <= c.maxX && z >= c.minZ && z <= c.maxZ) {
-        if (c.maxY <= currentY + 0.85 && c.maxY > bestY) {
-          bestY = c.maxY;
+    const cs = this.colliderGridCell;
+    const cx = Math.floor(x / cs);
+    const cz = Math.floor(z / cs);
+    const cell = this.colliderGrid.get(this._cellKey(cx, cz));
+    if (cell) {
+      for (let i = 0; i < cell.length; i++) {
+        const c = cell[i];
+        if (c.isWall || c.disabled) continue;
+        if (x >= c.minX && x <= c.maxX && z >= c.minZ && z <= c.maxZ) {
+          if (c.maxY <= currentY + 0.85 && c.maxY > bestY) {
+            bestY = c.maxY;
+          }
         }
       }
     }
@@ -1959,40 +2627,107 @@ export class ArenaMap {
     if (pos.z < -limit) pos.z = -limit;
     if (pos.z > limit) pos.z = limit;
 
-    for (const c of this.colliders) {
-      if (c.disabled) continue;
-      if (ignoreWindows && c.isWindow) continue;
-      if (c.maxY <= footY + 0.55) continue;
-      if (c.minY >= footY + bodyHeight - 0.05) continue;
+    const cs = this.colliderGridCell;
+    const minCX = Math.floor((pos.x - radius) / cs);
+    const maxCX = Math.floor((pos.x + radius) / cs);
+    const minCZ = Math.floor((pos.z - radius) / cs);
+    const maxCZ = Math.floor((pos.z + radius) / cs);
+    const rSq = radius * radius;
 
-      const closestX = Math.max(c.minX, Math.min(pos.x, c.maxX));
-      const closestZ = Math.max(c.minZ, Math.min(pos.z, c.maxZ));
-      const dx = pos.x - closestX;
-      const dz = pos.z - closestZ;
-      const distSq = dx * dx + dz * dz;
+    for (let cx = minCX; cx <= maxCX; cx++) {
+      for (let cz = minCZ; cz <= maxCZ; cz++) {
+        const cell = this.colliderGrid.get(this._cellKey(cx, cz));
+        if (!cell) continue;
+        for (let i = 0; i < cell.length; i++) {
+          const c = cell[i];
+          if (c.disabled) continue;
+          if (ignoreWindows && c.isWindow) continue;
+          if (c.maxY <= footY + 0.55) continue;
+          if (c.minY >= footY + bodyHeight - 0.05) continue;
 
-      if (distSq < radius * radius) {
-        const dist = Math.sqrt(distSq);
-        if (dist > 0.0001) {
-          const push = radius - dist;
-          pos.x += (dx / dist) * push;
-          pos.z += (dz / dist) * push;
-        } else {
-          const penLeft = Math.abs(pos.x - c.minX);
-          const penRight = Math.abs(pos.x - c.maxX);
-          const penTop = Math.abs(pos.z - c.minZ);
-          const penBottom = Math.abs(pos.z - c.maxZ);
-          const minPen = Math.min(penLeft, penRight, penTop, penBottom);
-          if (minPen === penLeft) pos.x = c.minX - radius;
-          else if (minPen === penRight) pos.x = c.maxX + radius;
-          else if (minPen === penTop) pos.z = c.minZ - radius;
-          else pos.z = c.maxZ + radius;
+          const closestX = Math.max(c.minX, Math.min(pos.x, c.maxX));
+          const closestZ = Math.max(c.minZ, Math.min(pos.z, c.maxZ));
+          const dx = pos.x - closestX;
+          const dz = pos.z - closestZ;
+          const distSq = dx * dx + dz * dz;
+
+          if (distSq < rSq) {
+            const dist = Math.sqrt(distSq);
+            if (dist > 0.0001) {
+              const push = radius - dist;
+              pos.x += (dx / dist) * push;
+              pos.z += (dz / dist) * push;
+            } else {
+              const penLeft = Math.abs(pos.x - c.minX);
+              const penRight = Math.abs(pos.x - c.maxX);
+              const penTop = Math.abs(pos.z - c.minZ);
+              const penBottom = Math.abs(pos.z - c.maxZ);
+              const minPen = Math.min(penLeft, penRight, penTop, penBottom);
+              if (minPen === penLeft) pos.x = c.minX - radius;
+              else if (minPen === penRight) pos.x = c.maxX + radius;
+              else if (minPen === penTop) pos.z = c.minZ - radius;
+              else pos.z = c.maxZ + radius;
+            }
+          }
         }
       }
     }
   }
 
-  update(dt, elapsed) {
+  update(dt, elapsed, cameraPos = null) {
+    if (this.milkyWayDome) {
+      this.milkyWayDome.rotation.y += dt * 0.004;
+    }
+    if (this.sporesPoints) {
+      this.sporesPoints.position.y = Math.sin(elapsed * 0.45) * 0.55;
+      this.sporesPoints.rotation.y += dt * 0.008;
+    }
+    if (cameraPos) {
+      if (this.moonDir && this.moonDir.castShadow) {
+        const snapX = Math.round(cameraPos.x / 4) * 4;
+        const snapZ = Math.round(cameraPos.z / 4) * 4;
+        if (snapX !== this._lastShadowSnapX || snapZ !== this._lastShadowSnapZ) {
+          this._lastShadowSnapX = snapX;
+          this._lastShadowSnapZ = snapZ;
+          this.moonDir.target.position.set(snapX, 0, snapZ);
+          this.moonDir.position.set(snapX + 52, 92, snapZ - 42);
+        }
+      }
+      this._lightCullAccum += dt;
+      if (this._lightCullAccum >= 0.09 || cameraPos.distanceToSquared(this._lastLightCamPos) > 0.36) {
+        this._lightCullAccum = 0;
+        this._lastLightCamPos.copy(cameraPos);
+        this._updateLightPool(cameraPos);
+      }
+    }
+    for (const emb of this.heliEmbers) {
+      const t = (elapsed * emb.speed + emb.phase) % 2.4;
+      emb.mesh.position.set(
+        emb.basePos.x + Math.sin(elapsed * 3 + emb.phase) * 0.28,
+        emb.basePos.y + t * 1.6,
+        emb.basePos.z + Math.cos(elapsed * 2.5 + emb.phase) * 0.28
+      );
+      emb.mesh.scale.setScalar(Math.max(0.2, 1 - t / 2.4));
+    }
+    if (this.powerOn) {
+      const nearTesla = !cameraPos || ((cameraPos.x + 56) * (cameraPos.x + 56) + cameraPos.z * cameraPos.z) < 8100;
+      this._teslaUpdateAccum += dt;
+      if (nearTesla && this._teslaUpdateAccum >= 0.042) {
+        this._teslaUpdateAccum = 0;
+        for (const tb of this.teslaBolts) {
+          tb.line.visible = true;
+          const arr = tb.line.geometry.attributes.position;
+          for (let i = 1; i < tb.segs; i++) {
+            const alpha = i / tb.segs;
+            const bx = THREE.MathUtils.lerp(tb.start.x, tb.end.x, alpha);
+            const by = THREE.MathUtils.lerp(tb.start.y, tb.end.y, alpha);
+            const bz = THREE.MathUtils.lerp(tb.start.z, tb.end.z, alpha);
+            arr.setXYZ(i, bx + (Math.random() - 0.5) * 1.2, by + (Math.random() - 0.5) * 1.5, bz + (Math.random() - 0.5) * 1.2);
+          }
+          arr.needsUpdate = true;
+        }
+      }
+    }
     if (this.armoryCrystal) {
       this.armoryCrystal.rotation.y += dt * 1.4;
       this.armoryCrystal.position.y = 2.6 + Math.sin(elapsed * 2.5) * 0.14;
@@ -2023,6 +2758,46 @@ export class ArenaMap {
     }
     for (const pm of this.perkMachines) {
       if (pm.crest) pm.crest.rotation.y += dt * 1.8;
+    }
+    if (this.arrivalRing) {
+      this.arrivalRing.rotation.z -= dt * 0.8;
+    }
+    for (const tp of this.teleporters) {
+      if (tp.cooldown > 0) tp.cooldown = Math.max(0, tp.cooldown - dt);
+      const ready = this.powerOn && tp.cooldown <= 0;
+      tp.ringMesh.rotation.z += dt * (ready ? 2.2 : 0.4);
+      tp.coreMesh.visible = this.powerOn;
+      tp.coreMesh.material.opacity = ready ? 0.16 + Math.sin(elapsed * 4) * 0.05 : 0.05;
+      tp.light.intensity = ready ? 2.2 : (this.powerOn ? 0.6 : 0.2);
+    }
+    for (const tr of this.traps) {
+      if (tr.activeTimer > 0) {
+        tr.activeTimer = Math.max(0, tr.activeTimer - dt);
+        tr.beamGroup.visible = true;
+        tr.light.intensity = 3.2;
+        tr.statusMat.color.setHex(0x22ff88);
+        tr.statusMat.emissive.setHex(0x22ff88);
+        for (const bm of tr.beams) {
+          bm.mesh.position.y = bm.baseY + Math.sin(elapsed * 14 + bm.phase) * 0.22;
+        }
+        if (tr.activeTimer <= 0) {
+          tr.beamGroup.visible = false;
+          tr.light.intensity = 0;
+        }
+      } else if (tr.cooldownTimer > 0) {
+        tr.cooldownTimer = Math.max(0, tr.cooldownTimer - dt);
+        tr.statusMat.color.setHex(0xff2a55);
+        tr.statusMat.emissive.setHex(0xdc2626);
+      } else {
+        tr.statusMat.color.setHex(this.powerOn ? 0xfacc15 : 0x64748b);
+        tr.statusMat.emissive.setHex(this.powerOn ? 0xf59e0b : 0x1e293b);
+      }
+    }
+    for (const rz of this.relayZones) {
+      if (rz.active) {
+        rz.ringMesh.rotation.z += dt * 0.9;
+        rz.ringMesh.scale.setScalar(1 + Math.sin(elapsed * 3.5) * 0.03);
+      }
     }
     for (let i = 0; i < this.beaconCones.length; i++) {
       this.beaconCones[i].rotation.z = Math.sin(elapsed * 0.45 + i) * 0.28;

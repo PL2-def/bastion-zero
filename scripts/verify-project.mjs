@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -24,7 +25,13 @@ const requiredFiles = [
   'css/style.css',
   'README.md',
   'vendor/three.module.min.js',
-  'vendor/peerjs.min.js'
+  'vendor/peerjs.min.js',
+  'vendor/addons/postprocessing/EffectComposer.js',
+  'vendor/addons/postprocessing/UnrealBloomPass.js',
+  'vendor/addons/postprocessing/RenderPass.js',
+  'vendor/addons/postprocessing/OutputPass.js',
+  'vendor/addons/utils/BufferGeometryUtils.js',
+  'assets/sky/night_milkyway.jpg'
 ];
 
 for (const rel of requiredFiles) {
@@ -92,6 +99,62 @@ if (fs.existsSync(jsDir)) {
   }
 } else {
   fail('Répertoire js/ introuvable');
+}
+
+const pbrTextureIds = [
+  'asphalt_02',
+  'hexagonal_concrete_paving',
+  'concrete_floor_worn_001',
+  'large_grey_tiles',
+  'rocks_ground_02',
+  'hangar_concrete_floor',
+  'monastery_stone_floor',
+  'concrete_block_wall',
+  'concrete_wall_008',
+  'defense_wall',
+  'metal_plate_02',
+  'metal_grate_rusty',
+  'metal_plate',
+  'weathered_planks',
+  'corrugated_iron_02',
+  'painted_metal_shutter',
+  'green_metal_rust'
+];
+
+function sha256File(filePath) {
+  return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+}
+
+let pbrValid = 0;
+for (const id of pbrTextureIds) {
+  const dir = path.join(rootDir, 'assets', 'textures', id);
+  const diffPath = path.join(dir, 'diff.jpg');
+  const norPath = path.join(dir, 'nor.jpg');
+  const armPath = path.join(dir, 'arm.jpg');
+  let texOk = true;
+  for (const [label, filePath] of [['diff.jpg', diffPath], ['nor.jpg', norPath], ['arm.jpg', armPath]]) {
+    if (!fs.existsSync(filePath) || fs.statSync(filePath).size === 0) {
+      fail(`Texture PBR manquante ou vide : assets/textures/${id}/${label}`);
+      texOk = false;
+    }
+  }
+  if (texOk) {
+    const diffHash = sha256File(diffPath);
+    const armHash = sha256File(armPath);
+    const norHash = sha256File(norPath);
+    if (diffHash === armHash) {
+      fail(`Texture PBR corrompue : assets/textures/${id}/diff.jpg est identique à arm.jpg`);
+      texOk = false;
+    }
+    if (diffHash === norHash) {
+      fail(`Texture PBR corrompue : assets/textures/${id}/diff.jpg est identique à nor.jpg`);
+      texOk = false;
+    }
+  }
+  if (texOk) pbrValid++;
+}
+if (pbrValid === pbrTextureIds.length) {
+  ok(`Textures PBR valides (${pbrValid}/${pbrTextureIds.length})`);
 }
 
 if (errors > 0) {

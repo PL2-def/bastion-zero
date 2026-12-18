@@ -87,7 +87,7 @@ export class InputManager {
       if (this._isTypingInInput(e.target)) return;
 
       if (this.gameplayActive) {
-        if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+        if (['Space', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
           e.preventDefault();
         }
       }

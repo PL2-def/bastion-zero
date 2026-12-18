@@ -1,5 +1,9 @@
 import * as THREE from 'three';
-import { PLAYER_COLORS, ARMORY_ITEMS, MERCENARIES, BO_POINTS, WEAPONS, POWERUPS, GAME_MODES, DIFFICULTIES } from './config.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { PLAYER_COLORS, ARMORY_ITEMS, MERCENARIES, BO_POINTS, WEAPONS, POWERUPS, GAME_MODES, DIFFICULTIES, AMMO_MODS } from './config.js';
 import { SoundEngine } from './audio.js';
 import { InputManager } from './input.js';
 import { ArenaMap } from './map.js';
@@ -8,6 +12,7 @@ import { WeaponSystem } from './weapons.js';
 import { LocalPlayer } from './player.js';
 import { RemotePlayerManager } from './remote-player.js';
 import { MercenaryManager } from './mercenaries.js';
+import { BotAlly } from './bot-ally.js';
 import { EnemyManager } from './enemies.js';
 import { NetworkManager } from './net.js';
 import { HUDManager } from './hud.js';
@@ -32,6 +37,20 @@ class BastionZeroGame {
     this.mainScene.environment = studioEnv;
     this.mainCamera = new THREE.PerspectiveCamera(78, window.innerWidth / window.innerHeight, 0.1, 480);
 
+    this.composer = new EffectComposer(this.renderer);
+    this.renderPass = new RenderPass(this.mainScene, this.mainCamera);
+    this.bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(Math.max(1, Math.floor(window.innerWidth / 2)), Math.max(1, Math.floor(window.innerHeight / 2))),
+      0.36,
+      0.45,
+      0.86
+    );
+    this.outputPass = new OutputPass();
+    this.composer.addPass(this.renderPass);
+    this.composer.addPass(this.bloomPass);
+    this.composer.addPass(this.outputPass);
+    this.useBloom = true;
+
     // Lampe tactique d'épaule du joueur pour révéler les reliefs PBR des zombies et alliés dans l'obscurité
     this.flashlight = new THREE.SpotLight(0xeef6ff, 3.2, 32, Math.PI / 3.8, 0.58, 1.2);
     this.flashlight.position.set(0.18, -0.12, 0.05);
@@ -49,35 +68,78 @@ class BastionZeroGame {
     this.player = new LocalPlayer();
     this.remotePlayers = new RemotePlayerManager(this.mainScene, document.getElementById('floating-overlay'));
     this.mercenaries = new MercenaryManager(this.mainScene, document.getElementById('floating-overlay'));
+    this.botAlly = new BotAlly(this.mainScene);
     this.enemies = new EnemyManager(this.mainScene);
     this.net = new NetworkManager();
     this.hud = new HUDManager();
 
     this.appState = 'MENU';
     this.matchConfig = { mode: 'zombies', difficulty: 'veteran', isCoop: false };
-    this.powerupTimers = { instaKill: 0, doublePoints: 0 };
+    this.powerupTimers = { instaKill: 0, doublePoints: 0, fireSale: 0 };
+    this.contract = null;
+    this.contractTickSound = 0;
+    this.ammoModCooldown = 0;
+    this.matchTime = 0;
+    this.multiKillCount = 0;
+    this.multiKillTimer = 0;
+    this.headshotStreak = 0;
+    this.firstBloodDone = false;
+    this.firstElemModMedal = false;
+    this.firstGibMedal = false;
     this.reviveHoldTimer = 0;
     this.reviveTargetId = null;
     this.repairHoldTimer = 0;
     this.repairTargetId = null;
     this.netSyncAccum = 0;
-    this.menuRenderAccum = 0;
     this.lastTime = performance.now();
     this.elapsed = 0;
 
     this._initSettingsUI();
     this._initMenuAndModals();
     this._initNetworkCallbacks();
-    this._checkUrlInvite();
+    if (document.readyState === 'complete') {
+      setTimeout(() => this._checkUrlInvite(), 150);
+    } else {
+      window.addEventListener('load', () => setTimeout(() => this._checkUrlInvite(), 150), { once: true });
+    }
 
     window.addEventListener('resize', () => this._onResize());
     requestAnimationFrame((t) => this._loop(t));
+  }
+
+  _applyGraphicsQuality(quality = 'ultra') {
+    const q = quality === 'low' || quality === 'high' ? quality : 'ultra';
+    this.useBloom = q === 'ultra';
+    this.bloomPass.enabled = this.useBloom;
+    this.map.setShadowQuality(q);
+    this.map.setMaxActiveLights(q === 'ultra' ? 6 : (q === 'high' ? 4 : 2));
+    this.renderer.shadowMap.enabled = q !== 'low';
+    this.renderer.shadowMap.needsUpdate = true;
+    const pr = q === 'low' ? 1 : (q === 'high' ? Math.min(window.devicePixelRatio, 1.25) : Math.min(window.devicePixelRatio, 1.5));
+    this.renderer.setPixelRatio(pr);
+    this.composer.setPixelRatio(pr);
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    this.renderer.setSize(w, h);
+    this.composer.setSize(w, h);
+    this.bloomPass.setSize(Math.max(1, Math.floor(w / 2)), Math.max(1, Math.floor(h / 2)));
+  }
+
+  _renderMainScene() {
+    if (this.useBloom) {
+      this.composer.render();
+    } else {
+      this.renderer.clear();
+      this.renderer.render(this.mainScene, this.mainCamera);
+    }
   }
 
   _onResize() {
     const w = window.innerWidth;
     const h = window.innerHeight;
     this.renderer.setSize(w, h);
+    this.composer.setSize(w, h);
+    this.bloomPass.setSize(Math.max(1, Math.floor(w / 2)), Math.max(1, Math.floor(h / 2)));
     this.mainCamera.aspect = w / h;
     this.mainCamera.updateProjectionMatrix();
     this.weapons.weaponCamera.aspect = w / h;
@@ -112,6 +174,15 @@ class BastionZeroGame {
     document.getElementById('val-vol').textContent = `${Math.round(s.volume * 100)}%`;
     document.getElementById('opt-music').checked = s.music;
     document.getElementById('opt-mute').checked = s.muted;
+    const qEl = document.getElementById('opt-quality');
+    if (qEl) qEl.value = s.graphicsQuality || 'ultra';
+    const shEl = document.getElementById('opt-shake');
+    if (shEl) shEl.checked = s.screenShake !== false;
+    const goreEl = document.getElementById('opt-gore');
+    if (goreEl) goreEl.value = s.goreLevel || 'extreme';
+    this.fx.setGoreLevel(s.goreLevel || 'extreme');
+    this.enemies.setGoreLevel(s.goreLevel || 'extreme');
+    this._applyGraphicsQuality(s.graphicsQuality || 'ultra');
 
     const swatches = document.getElementById('color-picker');
     for (const c of PLAYER_COLORS) {
@@ -375,10 +446,16 @@ class BastionZeroGame {
       const volume = Number(document.getElementById('opt-vol').value) / 100;
       const music = document.getElementById('opt-music').checked;
       const muted = document.getElementById('opt-mute').checked;
-      this.input.saveSettings({ sensitivity: sens, fov, volume, music, muted });
+      const graphicsQuality = document.getElementById('opt-quality')?.value || 'ultra';
+      const screenShake = document.getElementById('opt-shake')?.checked ?? true;
+      const goreLevel = document.getElementById('opt-gore')?.value || 'extreme';
+      this.input.saveSettings({ sensitivity: sens, fov, volume, music, muted, graphicsQuality, screenShake, goreLevel });
       this.sound.setVolume(volume);
       this.sound.setMusicEnabled(music);
       this.sound.setMuted(muted);
+      this.fx.setGoreLevel(goreLevel);
+      this.enemies.setGoreLevel(goreLevel);
+      this._applyGraphicsQuality(graphicsQuality);
       this.mainCamera.fov = fov;
       this.mainCamera.updateProjectionMatrix();
       showScreen(returnFromSettings);
@@ -441,7 +518,7 @@ class BastionZeroGame {
           this._closeArmory();
           return;
         }
-        const idxMap = { Digit1: 0, Digit2: 1, Digit3: 2, Digit4: 3, Digit5: 4, Digit6: 5 };
+        const idxMap = { Digit1: 0, Digit2: 1, Digit3: 2, Digit4: 3, Digit5: 4, Digit6: 5, Digit7: 6 };
         if (idxMap[e.code] !== undefined) {
           const item = ARMORY_ITEMS[idxMap[e.code]];
           if (item) this._buyArmoryItem(item.id);
@@ -566,7 +643,17 @@ class BastionZeroGame {
         if (msg.type === 'player_state') {
           this.remotePlayers.upsertFromState(msg);
         } else if (msg.type === 'damage_enemy') {
-          this._handleEnemyHit(msg.enemyId, msg.amount, msg.isHead, msg.weapon, new THREE.Vector3(msg.hx, msg.hy, msg.hz), fromId);
+          this._handleEnemyHit(
+            msg.enemyId,
+            msg.amount,
+            msg.isHead,
+            msg.weapon,
+            new THREE.Vector3(msg.hx, msg.hy, msg.hz),
+            fromId,
+            null,
+            msg.hitZone || (msg.isHead ? 'head' : 'torso'),
+            null
+          );
         } else if (msg.type === 'damage_barrel') {
           this._handleBarrelHit(msg.barrelId, msg.amount, fromId);
         } else if (msg.type === 'explosion_damage') {
@@ -600,18 +687,26 @@ class BastionZeroGame {
           this.map.repairPlank(msg.barricadeId);
         } else if (msg.type === 'mystery_box_use') {
           if (this.map.mysteryBox.state === 'IDLE') {
-            this.map.triggerMysteryBox(msg.weaponId);
+            this.map.triggerMysteryBox(msg.weaponId, this.powerupTimers.fireSale > 0);
             this.sound.playMysteryBoxJingle();
           }
         } else if (msg.type === 'mystery_box_claim') {
           this.map.claimMysteryBox();
+        } else if (msg.type === 'activate_trap') {
+          const tr = this.map.traps.find((t) => t.id === msg.trapId);
+          if (tr && this.map.powerOn && tr.activeTimer <= 0 && tr.cooldownTimer <= 0) {
+            tr.activeTimer = tr.duration;
+            tr.cooldownTimer = tr.cooldown;
+            this.sound.playTeslaZap();
+            this.net.broadcast({ type: 'game_event', event: 'trap_activated', trapId: tr.id });
+          }
         }
         return;
       }
 
       if (this.net.mode === 'client') {
         if (msg.type === 'world_snapshot') {
-          this.enemies.applyNetworkState(msg.enemies, this.map);
+          this.enemies.applyNetworkState(msg.enemies, this.map, this.fx, this.sound);
           this.fx.syncPickups(msg.pickups || []);
           for (const ps of msg.players || []) {
             if (ps.id !== this.net.localId) {
@@ -623,6 +718,7 @@ class BastionZeroGame {
               b.alive = Boolean(msg.barrels[b.id]);
               b.mesh.visible = b.alive;
             }
+            this.map.markBarrelsDirty();
           }
           if (msg.doors) {
             for (const did of msg.doors) this.map.openDoor(did);
@@ -678,14 +774,26 @@ class BastionZeroGame {
   _startMatch(cfg) {
     this.matchConfig = cfg;
     this.appState = 'PLAYING';
-    this.powerupTimers = { instaKill: 0, doublePoints: 0 };
+    this.powerupTimers = { instaKill: 0, doublePoints: 0, fireSale: 0 };
+    this.contract = null;
+    this.contractTickSound = 0;
+    this.ammoModCooldown = 0;
+    this.matchTime = 0;
+    this.multiKillCount = 0;
+    this.multiKillTimer = 0;
+    this.headshotStreak = 0;
+    this.firstBloodDone = false;
+    this.firstElemModMedal = false;
+    this.firstGibMedal = false;
     this._showScreen(null);
     this.hud.setVisible(true);
     this.hud.clearKillfeed();
     this.fx.clear();
     this.remotePlayers.clear();
     this.mercenaries.clear();
+    this.botAlly.setEnabled(false);
     this.map.resetMatchState();
+    this.sound.setCombatIntensity(0);
 
     const players = cfg.players && cfg.players.length > 0 ? cfg.players : [{ id: this.net.localId }];
     const myIdx = Math.max(0, players.findIndex((p) => p.id === this.net.localId));
@@ -700,18 +808,24 @@ class BastionZeroGame {
       if (ev === 'wave_start') {
         this.player.repairPointsThisRound = 0;
         this.sound.playRoundStart(data.isSpecial);
+        this.sound.setCombatIntensity(data.isSpecial || data.isBoss ? 2 : 1);
         let txt = `MANCHE ${data.wave}`;
         if (data.isBoss) txt = `⚠ MANCHE ${data.wave} — CHIENS & PANZER SOLDAT Ω`;
         else if (data.isSpecial) txt = `⚠ MANCHE ${data.wave} — CHIENS DE L'ENFER`;
         this.hud.showAnnouncement(txt);
+        if (data.wave >= 3 && data.wave % 3 === 0 && !this.contract && this.net.isHost()) {
+          this._startRadioContract();
+        }
         if (this.net.mode === 'host') this.net.broadcast({ type: 'game_event', event: 'wave_start', data });
       } else if (ev === 'wave_clear') {
         this.sound.playWaveClear();
+        this.sound.setCombatIntensity(0);
         if (this.player.downed) this.player.revive(80, 60);
         this.hud.showAnnouncement(`MANCHE ${data.wave} SURVÉCUE`, 2.2);
         if (this.net.mode === 'host') this.net.broadcast({ type: 'game_event', event: 'wave_clear', data });
       } else if (ev === 'victory') {
         this.sound.playWaveClear();
+        this.sound.setCombatIntensity(0);
         if (this.net.mode === 'host') this.net.broadcast({ type: 'game_event', event: 'victory', data });
         this._endMatch(true);
       }
@@ -719,6 +833,28 @@ class BastionZeroGame {
 
     this.input.setGameplayActive(true);
     this.input.requestLock();
+  }
+
+  _startRadioContract() {
+    const unlocked = this.map.getUnlockedZones();
+    const eligible = this.map.relayZones
+      .map((rz, idx) => ({ rz, idx }))
+      .filter((entry) => unlocked.has(entry.rz.zoneId));
+    const pick = eligible.length > 0
+      ? eligible[Math.floor(Math.random() * eligible.length)]
+      : { rz: this.map.relayZones[0], idx: 0 };
+    if (!pick.rz) return;
+    this.map.setActiveRelay(pick.idx);
+    this.contract = {
+      relayIdx: pick.idx,
+      label: pick.rz.label,
+      pos: pick.rz.pos.clone(),
+      radius: pick.rz.radius,
+      progress: 0,
+      duration: 18,
+      timeLeft: 45
+    };
+    this.hud.addKillfeed(`📡 Contrat Radio : sécurisez ${pick.rz.label} !`, '#22ff88');
   }
 
   _pauseMatch() {
@@ -739,7 +875,10 @@ class BastionZeroGame {
     this.appState = 'ARMORY';
     this.input.setGameplayActive(false);
     this.input.exitLock();
-    this.hud.renderArmory(this.player, this.weapons, (id) => this._buyArmoryItem(id));
+    this.hud.renderArmory(this.player, this.weapons, (id) => this._buyArmoryItem(id), {
+      droneEnabled: this.botAlly.enabled,
+      isFireSale: this.powerupTimers.fireSale > 0
+    });
     this._showScreen('modal-armory');
   }
 
@@ -803,18 +942,22 @@ class BastionZeroGame {
   _buyArmoryItem(itemId) {
     const item = ARMORY_ITEMS.find((i) => i.id === itemId);
     if (!item) return;
+    const fireSaleMult = this.powerupTimers.fireSale > 0 ? 0.7 : 1.0;
 
     if (itemId === 'ammo') {
-      if (this.player.credits < item.baseCost) return;
-      this.player.credits -= item.baseCost;
+      const cost = Math.round(item.baseCost * fireSaleMult);
+      if (this.player.credits < cost) return;
+      this.player.credits -= cost;
       this.weapons.refillAll();
     } else if (itemId === 'medkit') {
-      if (this.player.credits < item.baseCost) return;
-      this.player.credits -= item.baseCost;
+      const cost = Math.round(item.baseCost * fireSaleMult);
+      if (this.player.credits < cost) return;
+      this.player.credits -= cost;
       this.player.healFull();
     } else if (itemId === 'grenades') {
-      if (this.player.credits < item.baseCost) return;
-      this.player.credits -= item.baseCost;
+      const cost = Math.round(item.baseCost * fireSaleMult);
+      if (this.player.credits < cost) return;
+      this.player.credits -= cost;
       this.weapons.grenadesCount = 4;
     } else if (itemId === 'damage') {
       if (this.player.damageLevel >= item.maxLevel) return;
@@ -833,10 +976,21 @@ class BastionZeroGame {
       if (this.player.hasSelfRevive || this.player.credits < item.baseCost) return;
       this.player.credits -= item.baseCost;
       this.player.hasSelfRevive = true;
+    } else if (itemId === 'drone') {
+      if (this.botAlly.enabled) return;
+      const cost = item.costs[0];
+      if (this.player.credits < cost) return;
+      this.player.credits -= cost;
+      this.botAlly.setEnabled(true, this.player.pos);
+      this.hud.showAnnouncement('🤖 DRONE GARDIEN X-115 DÉPLOYÉ !', 2.2);
+      this.hud.addKillfeed('Drone Gardien X-115 déployé en soutien', '#00f0ff');
     }
 
     this.sound.playPickup();
-    this.hud.renderArmory(this.player, this.weapons, (id) => this._buyArmoryItem(id));
+    this.hud.renderArmory(this.player, this.weapons, (id) => this._buyArmoryItem(id), {
+      droneEnabled: this.botAlly.enabled,
+      isFireSale: this.powerupTimers.fireSale > 0
+    });
   }
 
   _endMatch(victory) {
@@ -866,6 +1020,7 @@ class BastionZeroGame {
       <div class="stat-tile"><div class="sv">${this.enemies.wave}</div><div class="sl">MANCHES</div></div>
       <div class="stat-tile"><div class="sv">${this.player.kills}</div><div class="sl">ZOMBIES TUÉS</div></div>
       <div class="stat-tile"><div class="sv">${this.player.headshots}</div><div class="sl">HEADSHOTS</div></div>
+      <div class="stat-tile"><div class="sv">${this.player.dismemberments}</div><div class="sl">DÉMEMBREMENTS</div></div>
       <div class="stat-tile"><div class="sv">${acc}%</div><div class="sl">PRÉCISION</div></div>
       <div class="stat-tile"><div class="sv">${this.player.score}</div><div class="sl">SCORE TOTAL</div></div>
       <div class="stat-tile"><div class="sv">${this.player.credits}</div><div class="sl">POINTS RESTANTS</div></div>
@@ -884,6 +1039,9 @@ class BastionZeroGame {
     this.enemies.clear();
     this.weapons.clearProjectiles();
     this.mercenaries.clear();
+    this.botAlly.setEnabled(false);
+    this.contract = null;
+    this.sound.setCombatIntensity(0);
     this.map.setFogMode(false);
     this._showScreen('screen-menu');
     this.net.refreshRooms(document.getElementById('coop-transport').value);
@@ -903,7 +1061,181 @@ class BastionZeroGame {
     return finalPts;
   }
 
-  _handleEnemyHit(enemyId, amount, isHead, weaponId, hitPoint, attackerId = this.net.localId) {
+  _recordPlayerKill(e, weaponId, head) {
+    if (!this.firstBloodDone) {
+      this.firstBloodDone = true;
+      this.hud.pushMedal('PREMIER SANG', '+100 PTS', '#ff2a55', '🩸');
+      this._awardLocalPoints(100);
+      this.sound.playMedal();
+    }
+
+    this.multiKillTimer = 2.4;
+    this.multiKillCount++;
+    if (this.multiKillCount === 2) {
+      this.hud.pushMedal('DOUBLE ÉLIMINATION', 'Enchaînement rapide', '#38bdf8', '⚡');
+      this.sound.playMedal();
+    } else if (this.multiKillCount === 4) {
+      this.hud.pushMedal('CARNAGE ×4', '+150 PTS', '#facc15', '🔥');
+      this._awardLocalPoints(150);
+      this.sound.playMedal();
+    } else if (this.multiKillCount === 6) {
+      this.hud.pushMedal('MASSACRE ×6', '+300 PTS', '#d946ef', '💀');
+      this._awardLocalPoints(300);
+      this.sound.playMedal();
+    }
+
+    if (head) {
+      this.headshotStreak++;
+      if (this.headshotStreak > 0 && this.headshotStreak % 3 === 0) {
+        this.hud.pushMedal('TIREUR D\'ÉLITE', `${this.headshotStreak} Headshots d'affilée (+150 PTS)`, '#facc15', '🎯');
+        this._awardLocalPoints(150);
+        this.sound.playMedal();
+      }
+    } else {
+      this.headshotStreak = 0;
+    }
+
+    if (weaponId === 'melee') {
+      this.hud.pushMedal('BOUCHER BOWIE', '+50 PTS', '#22ff88', '🔪');
+      this._awardLocalPoints(50);
+      this.sound.playMedal();
+    }
+
+    if (e.cfg.isBoss) {
+      this.hud.pushMedal('TOMBEUR DE PANZER', '+500 PTS', '#ff9d00', '🏆');
+      this._awardLocalPoints(500);
+      this.sound.playMedal();
+    }
+  }
+
+  _onEnemyDismembered(e, zone, attackerId) {
+    if (attackerId === this.net.localId) {
+      this.player.dismemberments++;
+      if (zone === 'gib' && !this.firstGibMedal) {
+        this.firstGibMedal = true;
+        this.hud.pushMedal('PULVÉRISATION', '+100 PTS • Overkill', '#ff2a55', '💥');
+        this._awardLocalPoints(100);
+        this.sound.playMedal();
+      } else if (this.player.dismemberments > 0 && this.player.dismemberments % 5 === 0) {
+        this.hud.pushMedal('BOUCHERIE', `${this.player.dismemberments} Démembrements (+150 PTS)`, '#dc2626', '🩸');
+        this._awardLocalPoints(150);
+        this.sound.playMedal();
+      }
+    }
+    const goreLevel = this.input.settings.goreLevel || 'extreme';
+    if (goreLevel === 'extreme' && e?.pos && this.player.pos.distanceTo(e.pos) <= 5.5) {
+      this.hud.triggerBloodSplatter(zone === 'gib' ? 0.95 : 0.72);
+      this.player.addTrauma(0.08);
+    }
+  }
+
+  _onEnemyKilled(e, killerId, head, weaponId) {
+    const baseKillPts = weaponId === 'melee' ? BO_POINTS.melee : (head ? BO_POINTS.headshot : BO_POINTS.kill);
+    const bossBonus = e.cfg.isBoss ? e.cfg.credits : 0;
+    const totalReward = Math.round((baseKillPts + bossBonus) * this.enemies.difficulty.creditMult) * this._getPointsMult();
+
+    const isMercKiller = MERCENARIES.some((m) => m.id === killerId);
+    if (killerId === this.net.localId) {
+      this.player.kills++;
+      if (head) this.player.headshots++;
+      this.player.credits += totalReward;
+      this.player.score += totalReward + e.cfg.score;
+      this.hud.addKillfeed(`${e.cfg.name} éliminé${head ? ' (HEADSHOT)' : ''}`, head ? '#facc15' : '#00f0ff');
+      this._recordPlayerKill(e, weaponId, head);
+    } else if (isMercKiller) {
+      const mercCfg = MERCENARIES.find((m) => m.id === killerId);
+      const assistPts = Math.round(35 * this._getPointsMult());
+      this.player.credits += assistPts;
+      this.player.score += assistPts;
+      this.hud.addKillfeed(`${mercCfg?.name || 'Mercenaire'} ➔ ${e.cfg.name} (+${assistPts} PTS)`, mercCfg?.colorHex || '#22ff88');
+    } else if (killerId !== 'nuke') {
+      this.net.broadcast({
+        type: 'game_event',
+        event: 'kill_reward',
+        targetId: killerId,
+        credits: totalReward,
+        score: totalReward + e.cfg.score,
+        isHead: head,
+        enemyName: e.cfg.name
+      });
+      this.hud.addKillfeed(`${e.cfg.name} éliminé${head ? ' (HEADSHOT)' : ''}`, head ? '#facc15' : '#00f0ff');
+    }
+  }
+
+  _applyAmmoModProc(enemyId, hitPoint, ammoMod, attackerId) {
+    if (!ammoMod || !hitPoint || !this.net.isHost()) return;
+    if (ammoMod === 'cryo') {
+      this.enemies.applyStatus(enemyId, 'cryo', 3.5);
+      this.fx.spawnImpact(hitPoint, null, 0x38bdf8, 5);
+    } else if (ammoMod === 'napalm') {
+      this.enemies.applyStatus(enemyId, 'napalm', 4.0, attackerId);
+      this.fx.spawnImpact(hitPoint, null, 0xff6a00, 6);
+    } else if (ammoMod === 'arc' && this.ammoModCooldown <= 0) {
+      this.ammoModCooldown = 1.5;
+      this.sound.playTeslaZap();
+      const near = [];
+      for (const e of this.enemies.enemies.values()) {
+        if (e.dead || e.id === enemyId) continue;
+        const d = e.pos.distanceTo(hitPoint);
+        if (d <= 7.5) near.push({ e, d });
+      }
+      near.sort((a, b) => a.d - b.d);
+      let prevPt = hitPoint.clone();
+      for (const item of near.slice(0, 4)) {
+        const targetPt = item.e.pos.clone().add(new THREE.Vector3(0, item.e.cfg.height * 0.55, 0));
+        this.fx.spawnLightningArc(prevPt, targetPt, 0x00f0ff, 0.22);
+        this.enemies.applyStatus(item.e.id, 'stun', 1.1);
+        this.enemies.damageEnemy(item.e.id, 68, false, attackerId, this.map, this.fx, (en, kId, hd) => this._onEnemyKilled(en, kId, hd, 'arc'), {
+          weaponId: 'arc',
+          sound: this.sound,
+          goreLevel: this.input.settings.goreLevel || 'extreme',
+          onDismember: (en, zone, kId) => this._onEnemyDismembered(en, zone, kId)
+        });
+        prevPt = targetPt;
+      }
+    } else if (ammoMod === 'void' && this.ammoModCooldown <= 0) {
+      this.ammoModCooldown = 2.4;
+      this.fx.spawnShockwaveRing(hitPoint, 5.4, 0xd946ef, 0.42);
+      this.sound.playExplosion(0.55);
+      for (const e of Array.from(this.enemies.enemies.values())) {
+        if (e.dead) continue;
+        const d = e.pos.distanceTo(hitPoint);
+        if (d <= 5.5) {
+          e.pos.lerp(hitPoint, 0.35);
+          this.enemies.damageEnemy(e.id, 95, false, attackerId, this.map, this.fx, (en, kId, hd) => this._onEnemyKilled(en, kId, hd, 'void'), {
+            weaponId: 'void',
+            sound: this.sound,
+            goreLevel: this.input.settings.goreLevel || 'extreme',
+            onDismember: (en, zone, kId) => this._onEnemyDismembered(en, zone, kId)
+          });
+        }
+      }
+    }
+  }
+
+  _triggerReloadShockwave(emptyFraction) {
+    if (!this.net.isHost()) return;
+    const radius = 5.5;
+    this.fx.spawnShockwaveRing(this.player.pos, radius, 0x38bdf8, 0.36);
+    this.sound.playTeslaZap();
+    const dmg = Math.round(75 + 90 * emptyFraction);
+    for (const e of Array.from(this.enemies.enemies.values())) {
+      if (e.dead) continue;
+      if (e.pos.distanceTo(this.player.pos) <= radius) {
+        const pt = e.pos.clone().add(new THREE.Vector3(0, e.cfg.height * 0.55, 0));
+        this.fx.spawnLightningArc(this.player.pos.clone().add(new THREE.Vector3(0, 1.1, 0)), pt, 0x38bdf8, 0.2);
+        this.enemies.applyStatus(e.id, 'stun', 1.4);
+        this.enemies.damageEnemy(e.id, dmg, false, this.net.localId, this.map, this.fx, (en, kId, hd) => this._onEnemyKilled(en, kId, hd, 'electric_cherry'), {
+          weaponId: 'electric_cherry',
+          sound: this.sound,
+          goreLevel: this.input.settings.goreLevel || 'extreme',
+          onDismember: (en, zone, kId) => this._onEnemyDismembered(en, zone, kId)
+        });
+      }
+    }
+  }
+
+  _handleEnemyHit(enemyId, amount, isHead, weaponId, hitPoint, attackerId = this.net.localId, ammoMod = null, hitZone = null, hitDir = null) {
     if (this.net.mode === 'client') {
       if (hitPoint) {
         this.fx.spawnFloatingText(hitPoint, isHead ? `${amount}!` : `${amount}`, isHead ? '#facc15' : '#ffffff', isHead);
@@ -913,6 +1245,7 @@ class BastionZeroGame {
         enemyId,
         amount,
         isHead,
+        hitZone: hitZone || (isHead ? 'head' : 'torso'),
         weapon: weaponId,
         hx: hitPoint?.x || 0,
         hy: hitPoint?.y || 1,
@@ -922,6 +1255,7 @@ class BastionZeroGame {
     }
 
     const instaKill = this.powerupTimers.instaKill > 0;
+    const goreLevel = this.input.settings.goreLevel || 'extreme';
     const res = this.enemies.damageEnemy(
       enemyId,
       amount,
@@ -929,47 +1263,28 @@ class BastionZeroGame {
       attackerId,
       this.map,
       this.fx,
-      (e, killerId, head) => {
-        const baseKillPts = weaponId === 'melee' ? BO_POINTS.melee : (head ? BO_POINTS.headshot : BO_POINTS.kill);
-        const bossBonus = e.cfg.isBoss ? e.cfg.credits : 0;
-        const totalReward = Math.round((baseKillPts + bossBonus) * this.enemies.difficulty.creditMult) * this._getPointsMult();
-
-        const isMercKiller = MERCENARIES.some((m) => m.id === killerId);
-        if (killerId === this.net.localId) {
-          this.player.kills++;
-          if (head) this.player.headshots++;
-          this.player.credits += totalReward;
-          this.player.score += totalReward + e.cfg.score;
-          this.hud.addKillfeed(`${e.cfg.name} éliminé${head ? ' (HEADSHOT)' : ''}`, head ? '#facc15' : '#00f0ff');
-        } else if (isMercKiller) {
-          const mercCfg = MERCENARIES.find((m) => m.id === killerId);
-          const assistPts = Math.round(35 * this._getPointsMult());
-          this.player.credits += assistPts;
-          this.player.score += assistPts;
-          this.hud.addKillfeed(`${mercCfg?.name || 'Mercenaire'} ➔ ${e.cfg.name} (+${assistPts} PTS)`, mercCfg?.colorHex || '#22ff88');
-        } else if (killerId !== 'nuke') {
-          this.net.broadcast({
-            type: 'game_event',
-            event: 'kill_reward',
-            targetId: killerId,
-            credits: totalReward,
-            score: totalReward + e.cfg.score,
-            isHead: head,
-            enemyName: e.cfg.name
-          });
-          this.hud.addKillfeed(`${e.cfg.name} éliminé${head ? ' (HEADSHOT)' : ''}`, head ? '#facc15' : '#00f0ff');
-        }
-      },
+      (e, killerId, head) => this._onEnemyKilled(e, killerId, head, weaponId),
       {
         instaKill,
+        hitZone: hitZone || (isHead ? 'head' : 'torso'),
+        hitPoint,
+        hitDir,
+        weaponId,
+        sound: this.sound,
+        goreLevel,
+        onDismember: (e, zone, atkId) => this._onEnemyDismembered(e, zone, atkId),
         onToxicDeath: (deathPos) => {
           this.sound.playExplosion(0.5);
           if (this.player.pos.distanceTo(deathPos) < 3.6) {
-            this.player.takeDamage(22, deathPos, this.sound, this.matchConfig.isCoop || this.mercenaries.canRevivePlayer());
+            this.player.takeDamage(22, deathPos, this.sound, this.matchConfig.isCoop || this.mercenaries.canRevivePlayer() || this.botAlly.canRevivePlayer(), 'toxic');
           }
         }
       }
     );
+
+    if (ammoMod && res && !res.killed) {
+      this._applyAmmoModProc(enemyId, hitPoint, ammoMod, attackerId);
+    }
 
     if (res && attackerId === this.net.localId) {
       if (!res.killed && weaponId !== 'explosion' && weaponId !== 'melee') {
@@ -1008,6 +1323,8 @@ class BastionZeroGame {
       this.powerupTimers.instaKill = cfg.duration;
     } else if (type === 'double_points') {
       this.powerupTimers.doublePoints = cfg.duration;
+    } else if (type === 'fire_sale') {
+      this.powerupTimers.fireSale = cfg.duration;
     } else if (type === 'nuke') {
       this.hud.triggerNukeFlash();
       if (this.net.isHost()) {
@@ -1037,6 +1354,7 @@ class BastionZeroGame {
       b.alive = false;
       b.mesh.visible = false;
       b.respawnCounter = 0;
+      this.map.markBarrelsDirty();
       this.fx.spawnExplosion(b.pos, 7.5, 0xff5500);
       this.sound.playExplosion(0.95);
       this._handleExplosionDamage(b.pos, 7.5, 260, this.net.localId);
@@ -1056,7 +1374,10 @@ class BastionZeroGame {
       const dist = e.pos.distanceTo(pos);
       if (dist <= radius) {
         const dmg = Math.round(baseDamage * Math.max(0.35, 1 - dist / radius));
-        this._handleEnemyHit(e.id, dmg, false, 'explosion', e.pos.clone().add(new THREE.Vector3(0, 1.2, 0)), attackerId);
+        const blastDir = e.pos.clone().sub(pos);
+        if (blastDir.lengthSq() > 0.001) blastDir.normalize();
+        else blastDir.set(0, 1, 0);
+        this._handleEnemyHit(e.id, dmg, false, 'explosion', e.pos.clone().add(new THREE.Vector3(0, 1.2, 0)), attackerId, null, 'torso', blastDir);
       }
     }
   }
@@ -1107,11 +1428,19 @@ class BastionZeroGame {
       this.hud.showAnnouncement('⚡ COURANT RÉTABLI !', 2.4);
     } else if (msg.event === 'powerup_activated') {
       this._activatePowerUp(msg.powerupType, 'broadcasted');
+    } else if (msg.event === 'trap_activated') {
+      const tr = this.map.traps.find((t) => t.id === msg.trapId);
+      if (tr) {
+        tr.activeTimer = tr.duration;
+        tr.cooldownTimer = tr.cooldown;
+        this.sound.playTeslaZap();
+      }
     }
   }
 
   _sendTacticalPing() {
     const ray = new THREE.Raycaster();
+    ray.layers.enable(1);
     const origin = new THREE.Vector3();
     this.mainCamera.getWorldPosition(origin);
     const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.mainCamera.quaternion);
@@ -1261,16 +1590,18 @@ class BastionZeroGame {
 
     // 5. Boîte Mystère (Labo Est)
     const mb = this.map.mysteryBox;
+    const isFireSale = this.powerupTimers.fireSale > 0;
+    const boxCost = isFireSale ? BO_POINTS.fireSaleBox : BO_POINTS.mysteryBox;
     if (this.player.pos.distanceTo(mb.pos) <= 3.5) {
       if (mb.state === 'IDLE') {
         if (this.input.consumePress('KeyE')) {
-          if (this.player.credits >= BO_POINTS.mysteryBox) {
-            this.player.credits -= BO_POINTS.mysteryBox;
+          if (this.player.credits >= boxCost) {
+            this.player.credits -= boxCost;
             const pool = ['smg', 'shotgun', 'ar', 'railgun', 'lmg', 'raygun', 'plasma'];
             const currentId = this.weapons.getActiveConfig().id;
             const filtered = pool.filter((id) => id !== currentId);
             const chosen = filtered[Math.floor(Math.random() * filtered.length)];
-            this.map.triggerMysteryBox(chosen);
+            this.map.triggerMysteryBox(chosen, isFireSale);
             this.sound.playMysteryBoxJingle();
             if (this.net.mode === 'client') {
               this.net.sendToHost({ type: 'mystery_box_use', weaponId: chosen });
@@ -1279,7 +1610,7 @@ class BastionZeroGame {
             this.sound.playDryFire();
           }
         }
-        return { label: `[E] Boîte Mystère (${BO_POINTS.mysteryBox} PTS)` };
+        return { label: `[E] Boîte Mystère (${boxCost} PTS${isFireSale ? ' • BRADERIE' : ''})` };
       }
       if (mb.state === 'ROLLING') {
         return { label: 'Boîte Mystère en cours...' };
@@ -1298,14 +1629,31 @@ class BastionZeroGame {
       }
     }
 
-    // 6. Machine Pack-a-Punch (Réacteur Sud)
+    // 6. Machine Pack-a-Punch (Réacteur Sud — Niv. I & Re-Pack-a-Punch Élémentaire II)
     if (this.player.pos.distanceTo(this.map.packAPunchPos) <= 3.8) {
       if (!this.map.powerOn) {
         return { label: 'Pack-a-Punch : Courant requis ⚡' };
       }
       const activeSlot = this.weapons.getActiveSlot();
       if (activeSlot?.pap) {
-        return { label: 'Arme déjà améliorée (Pack-a-Punch ★)' };
+        if (this.input.consumePress('KeyE')) {
+          if (this.player.credits >= BO_POINTS.rePackAPunch) {
+            this.player.credits -= BO_POINTS.rePackAPunch;
+            const mod = this.weapons.rePackAPunchActive(this.sound);
+            if (mod) {
+              this.hud.showAnnouncement(`★★ MOD ÉLÉMENTAIRE : ${mod.name.toUpperCase()}`, 2.4);
+              this.hud.addKillfeed(`${this.weapons.getActiveDisplayName()} — ${mod.desc}`, mod.color);
+              if (!this.firstElemModMedal) {
+                this.firstElemModMedal = true;
+                this.hud.pushMedal('MAÎTRE ÉLÉMENTAIRE', mod.name, mod.color, '✦');
+                this.sound.playMedal();
+              }
+            }
+          } else {
+            this.sound.playDryFire();
+          }
+        }
+        return { label: `[E] Re-Pack-a-Punch "${this.weapons.getActiveDisplayName()}" (${BO_POINTS.rePackAPunch} PTS • Mod Élémentaire)` };
       }
       if (this.input.consumePress('KeyE')) {
         if (this.player.credits >= BO_POINTS.packAPunch) {
@@ -1358,7 +1706,8 @@ class BastionZeroGame {
       if (Math.hypot(dx, dz) <= 3.0 && Math.abs(this.player.pos.y - (wb.pos.y - 1.8)) < 2.2) {
         const ownedIdx = this.weapons.hasWeapon(wb.weaponId);
         const isOwned = ownedIdx !== -1;
-        const cost = isOwned ? wb.ammoCost : wb.cost;
+        const rawCost = isOwned ? wb.ammoCost : wb.cost;
+        const cost = isOwned && isFireSale ? Math.round(rawCost * 0.7) : rawCost;
         if (this.input.consumePress('KeyE')) {
           if (this.player.credits >= cost) {
             this.player.credits -= cost;
@@ -1370,6 +1719,65 @@ class BastionZeroGame {
           }
         }
         return { label: isOwned ? `[E] Munitions ${wb.name} (${cost} PTS)` : `[E] Acheter ${wb.name} (${cost} PTS)` };
+      }
+    }
+
+    // 8B. Téléporteurs Quantiques 115
+    for (const tp of this.map.teleporters || []) {
+      if (this.player.pos.distanceTo(tp.pos) <= 2.6) {
+        if (!this.map.powerOn) {
+          return { label: `${tp.label} : Courant requis ⚡` };
+        }
+        if (tp.cooldown > 0) {
+          return { label: `${tp.label} en recharge (${Math.ceil(tp.cooldown)}s)` };
+        }
+        if (this.input.consumePress('KeyE')) {
+          if (this.player.credits >= BO_POINTS.teleporter) {
+            this.player.credits -= BO_POINTS.teleporter;
+            tp.cooldown = 25;
+            this.player.pos.copy(tp.dest);
+            this.player.vel.set(0, 0, 0);
+            this.mercenaries.teleportSquadNear(tp.dest, this.map);
+            if (this.botAlly.enabled) {
+              this.botAlly.pos.set(tp.dest.x + 2, tp.dest.y + 2.5, tp.dest.z + 1.5);
+            }
+            this.fx.spawnShockwaveRing(tp.dest, 6.0, 0x00f0ff, 0.45);
+            this.sound.playTeleporter();
+            this.hud.showAnnouncement('⚡ TÉLÉPORTATION QUANTIQUE !', 1.8);
+          } else {
+            this.sound.playDryFire();
+          }
+        }
+        return { label: `[E] ${tp.label} ➔ Esplanade (${BO_POINTS.teleporter} PTS)` };
+      }
+    }
+
+    // 8C. Pièges Tactiques (Arc Tesla & Laser Plasma)
+    for (const tr of this.map.traps || []) {
+      if (this.player.pos.distanceTo(tr.pos) <= 3.8 || this.player.pos.distanceTo(tr.consolePos) <= 3.2) {
+        if (!this.map.powerOn) {
+          return { label: `${tr.label} : Courant requis ⚡` };
+        }
+        if (tr.activeTimer > 0) {
+          return { label: `${tr.label} ACTIF (${Math.ceil(tr.activeTimer)}s)` };
+        }
+        if (tr.cooldownTimer > 0) {
+          return { label: `${tr.label} en refroidissement (${Math.ceil(tr.cooldownTimer)}s)` };
+        }
+        if (this.input.consumePress('KeyE')) {
+          if (this.player.credits >= tr.cost) {
+            this.player.credits -= tr.cost;
+            tr.activeTimer = tr.duration;
+            tr.cooldownTimer = tr.cooldown;
+            this.sound.playTeslaZap();
+            this.hud.showAnnouncement(`⚡ ${tr.label.toUpperCase()} ACTIVÉ !`, 2.0);
+            if (this.net.mode === 'host') this.net.broadcast({ type: 'game_event', event: 'trap_activated', trapId: tr.id });
+            else if (this.net.mode === 'client') this.net.sendToHost({ type: 'activate_trap', trapId: tr.id });
+          } else {
+            this.sound.playDryFire();
+          }
+        }
+        return { label: `[E] Activer ${tr.label} (${tr.cost} PTS)` };
       }
     }
 
@@ -1393,36 +1801,112 @@ class BastionZeroGame {
     return null;
   }
 
+  _updateActiveTraps(dt) {
+    for (const tr of this.map.traps) {
+      if (tr.activeTimer <= 0) continue;
+      tr.tickTimer -= dt;
+      if (tr.tickTimer > 0) continue;
+      tr.tickTimer = 0.4;
+
+      for (const e of Array.from(this.enemies.enemies.values())) {
+        if (e.dead) continue;
+        if (e.pos.x >= tr.minX && e.pos.x <= tr.maxX && e.pos.z >= tr.minZ && e.pos.z <= tr.maxZ) {
+          const hitPt = e.pos.clone().add(new THREE.Vector3(0, e.cfg.height * 0.55, 0));
+          this.fx.spawnLightningArc(tr.center.clone().add(new THREE.Vector3(0, 1.8, 0)), hitPt, tr.colorHex, 0.18);
+          this.enemies.applyStatus(e.id, 'stun', 0.65);
+          this._handleEnemyHit(e.id, e.cfg.isBoss ? 110 : 140, false, 'trap', hitPt, this.net.localId, null, 'torso', null);
+        }
+      }
+    }
+  }
+
+  _updateContract(dt) {
+    if (!this.contract) return;
+    this.contract.timeLeft -= dt;
+
+    let anyInZone = false;
+    if (!this.player.downed && !this.player.dead && this.player.pos.distanceTo(this.contract.pos) <= this.contract.radius) {
+      anyInZone = true;
+    }
+    if (!anyInZone) {
+      for (const rp of this.remotePlayers.players.values()) {
+        if (!rp.downed && !rp.dead && rp.pos.distanceTo(this.contract.pos) <= this.contract.radius) {
+          anyInZone = true;
+          break;
+        }
+      }
+    }
+
+    if (anyInZone) {
+      this.contract.progress += dt;
+      this.contractTickSound -= dt;
+      if (this.contractTickSound <= 0) {
+        this.contractTickSound = 1.4;
+        this.sound.playObjectiveTick();
+      }
+    }
+
+    if (this.contract.progress >= this.contract.duration) {
+      const donePos = this.contract.pos.clone();
+      this.map.setActiveRelay(null);
+      this.contract = null;
+      this._awardLocalPoints(1500, donePos.clone().add(new THREE.Vector3(0, 1.5, 0)), '#22ff88');
+      this.sound.playContractComplete();
+      this.hud.pushMedal('CONTRAT ACCOMPLI', '+1500 PTS & Braderie 115', '#22ff88', '📡');
+      this.hud.showAnnouncement('📡 CONTRAT RADIO RÉUSSI (+1500 PTS) !', 2.4);
+      const dropType = Math.random() < 0.65 ? 'fire_sale' : 'max_ammo';
+      this.fx.addPickup(`pu_ct_${Date.now()}`, donePos, dropType);
+    } else if (this.contract.timeLeft <= 0) {
+      this.map.setActiveRelay(null);
+      this.contract = null;
+      this.hud.addKillfeed('Contrat Radio expiré', '#ff9d00');
+    }
+  }
+
   _loop(now) {
     requestAnimationFrame((t) => this._loop(t));
     const dt = Math.min(0.05, (now - this.lastTime) / 1000);
     this.lastTime = now;
     this.elapsed += dt;
 
-    this.map.update(dt, this.elapsed);
+    this.map.update(dt, this.elapsed, this.mainCamera.position);
 
     if (this.appState === 'PLAYING') {
+      this.matchTime += dt;
       if (this.powerupTimers.instaKill > 0) this.powerupTimers.instaKill = Math.max(0, this.powerupTimers.instaKill - dt);
       if (this.powerupTimers.doublePoints > 0) this.powerupTimers.doublePoints = Math.max(0, this.powerupTimers.doublePoints - dt);
+      if (this.powerupTimers.fireSale > 0) this.powerupTimers.fireSale = Math.max(0, this.powerupTimers.fireSale - dt);
+      if (this.ammoModCooldown > 0) this.ammoModCooldown = Math.max(0, this.ammoModCooldown - dt);
+      if (this.multiKillTimer > 0) {
+        this.multiKillTimer -= dt;
+        if (this.multiKillTimer <= 0) this.multiKillCount = 0;
+      }
 
       this.player.auraDamageMult = this.mercenaries.getDamageMultiplier(this.player.pos);
       this.player.update(dt, this.input, this.mainCamera, this.map, this.sound);
 
       this.weapons.update(dt, this.input, this.player, this.mainCamera, this.map, this.enemies, this.fx, this.sound, this.net, {
-        onEnemyHit: (eid, amt, head, wid, pt) => this._handleEnemyHit(eid, amt, head, wid, pt),
+        onEnemyHit: (eid, amt, head, wid, pt, ammoMod, hitZone, hitDir) =>
+          this._handleEnemyHit(eid, amt, head, wid, pt, this.net.localId, ammoMod, hitZone, hitDir),
         onBarrelHit: (bid, amt) => this._handleBarrelHit(bid, amt),
         onExplosionDamage: (pos, r, amt) => this._handleExplosionDamage(pos, r, amt, this.net.localId),
-        onHitmarker: (head) => this.hud.triggerHitmarker(head)
+        onHitmarker: (head) => this.hud.triggerHitmarker(head),
+        onReloadShockwave: (emptyFrac) => this._triggerReloadShockwave(emptyFrac)
       });
 
       if (this.input.consumePress('KeyF') || this.input.consumeClick(1)) {
         this._sendTacticalPing();
       }
+      if (this.input.consumePress('KeyT') && (this.mercenaries.getActiveCount() > 0 || this.botAlly.enabled)) {
+        const res = this.mercenaries.cycleStance(this.player.pos);
+        this.sound.playCommandOrder();
+        this.hud.addKillfeed(`📻 Ordre Escouade : ${res.label}`, '#22ff88');
+      }
 
       const interactInfo = this._updateInteractions(dt);
 
       if (this.net.isHost()) {
-        const allowDowned = this.matchConfig.isCoop || this.mercenaries.canRevivePlayer();
+        const allowDowned = this.matchConfig.isCoop || this.mercenaries.canRevivePlayer() || this.botAlly.canRevivePlayer();
         const targets = [];
         if (!this.player.downed && !this.player.dead) {
           targets.push({ id: this.net.localId, pos: this.player.pos });
@@ -1430,10 +1914,19 @@ class BastionZeroGame {
         for (const t of this.remotePlayers.getAlivePositions()) {
           targets.push(t);
         }
+        for (const mt of this.mercenaries.getTargetPositions()) {
+          targets.push(mt);
+        }
 
         this.enemies.updateHost(dt, this.map, targets, this.fx, this.sound, {
+          onStatusKill: (e, kId, hd) => this._onEnemyKilled(e, kId, hd, 'napalm'),
+          onDismember: (e, zone, atkId) => this._onEnemyDismembered(e, zone, atkId),
           onDamagePlayer: (targetId, amount, attackerPos) => {
-            if (targetId === this.net.localId) {
+            if (this.mercenaries.activeMercs.has(targetId)) {
+              this.mercenaries.damageMercenary(targetId, amount, {
+                onMercStatus: (txt, col) => this.hud.addKillfeed(txt, col)
+              });
+            } else if (targetId === this.net.localId) {
               this.player.takeDamage(amount, attackerPos, this.sound, allowDowned);
             } else if (this.net.mode === 'host') {
               this.net.broadcast({
@@ -1454,7 +1947,14 @@ class BastionZeroGame {
           onMercStatus: (txt, col) => this.hud.addKillfeed(txt, col)
         });
 
-        const localOut = this.player.dead || (this.player.downed && !this.player.hasSelfRevive && !this.mercenaries.canRevivePlayer() && !this.matchConfig.isCoop);
+        this.botAlly.update(dt, this.player, this.enemies, this.fx, this.sound, (eid, amt, head, wid, pt) => {
+          this._handleEnemyHit(eid, amt, head, wid, pt, this.net.localId);
+        });
+
+        this._updateActiveTraps(dt);
+        this._updateContract(dt);
+
+        const localOut = this.player.dead || (this.player.downed && !this.player.hasSelfRevive && !this.mercenaries.canRevivePlayer() && !this.botAlly.canRevivePlayer() && !this.matchConfig.isCoop);
         let anyAllyUp = false;
         for (const rp of this.remotePlayers.players.values()) {
           if (!rp.downed && !rp.dead) anyAllyUp = true;
@@ -1466,7 +1966,7 @@ class BastionZeroGame {
           this._endMatch(false);
         }
       } else {
-        this.enemies.updateClientVisuals(dt);
+        this.enemies.updateClientVisuals(dt, this.fx);
       }
 
       this.remotePlayers.update(dt, this.mainCamera);
@@ -1479,7 +1979,7 @@ class BastionZeroGame {
         }
         this._activatePowerUp(pk.type, this.net.localId);
         this.fx.removePickup(pk.id);
-      });
+      }, this.map);
 
       if (this.net.isConnected()) {
         this.netSyncAccum += dt;
@@ -1552,6 +2052,9 @@ class BastionZeroGame {
         map: this.map,
         remotePlayers: this.remotePlayers,
         mercenaries: this.mercenaries,
+        botAlly: this.botAlly,
+        contract: this.contract,
+        matchTime: this.matchTime,
         fx: this.fx,
         input: this.input,
         net: this.net,
@@ -1561,23 +2064,18 @@ class BastionZeroGame {
 
       this.input.endFrame();
 
-      this.renderer.clear();
-      this.renderer.render(this.mainScene, this.mainCamera);
+      this._renderMainScene();
       this.renderer.clearDepth();
       this.renderer.render(this.weapons.weaponScene, this.weapons.weaponCamera);
     } else if (this.appState === 'MENU' || this.appState === 'LOBBY') {
-      this.menuRenderAccum += dt;
-      if (this.menuRenderAccum >= 0.08) {
-        this.menuRenderAccum = 0;
-        this.mainCamera.position.set(
-          Math.cos(this.elapsed * 0.10) * 78,
-          34,
-          Math.sin(this.elapsed * 0.10) * 78
-        );
-        this.mainCamera.lookAt(0, 3, 0);
-        this.renderer.clear();
-        this.renderer.render(this.mainScene, this.mainCamera);
-      }
+      const ang = this.elapsed * 0.11;
+      this.mainCamera.position.set(
+        Math.cos(ang) * 82,
+        30 + Math.sin(this.elapsed * 0.22) * 6,
+        Math.sin(ang) * 82
+      );
+      this.mainCamera.lookAt(0, 3.5, 0);
+      this._renderMainScene();
     }
   }
 }

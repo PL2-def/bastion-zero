@@ -6,17 +6,16 @@
 
 ## Nouveautés majeures
 
-- **Modèles 3D détaillés & articulés** :
-  - **8 Armes 3D multi-pièces** avec avant-bras/gants tactiques, culasses mobiles, chargeurs animés, viseurs holo/lunette, couteau 3D et camouflage énergétique **Pack-a-Punch** :
-    - *M1911 Tactical* (PaP : *Mustang & Sally* explosif)
-    - *Viper MP-40*, *Breacher SG-12*, *Vanguard AR-9*, *Longbow DMR-X*
-    - *Vulcan MG-88*, *Ray Gun X-935*, *Canon Helios Ω*
-  - **6 Archétypes Zombies & Boss** animés (marche, boitement, griffures, escalade de fenêtres, galop) :
+- **Rendu HDR PBR & Bloom Post-Processing** :
+  - 17 ensembles de textures PBR réelles **Poly Haven CC0** (`diff` / `nor` / `arm`) appliquées par secteur, dôme céleste nocturne **Voie Lactée**, particules Élément 115, arcs Tesla dynamiques et pipeline **Three.js `EffectComposer` + `UnrealBloomPass` + `OutputPass`** (réglages *Ultra / Élevée / Performance*).
+- **Modèles 3D détaillés & Pack-a-Punch Niveau II Élémentaire** :
+  - **8 Armes 3D multi-pièces** avec éjection de douilles 3D, inertie de visée (sway), glissade tactique, posture de sprint et double niveau d'amélioration **Pack-a-Punch II ★★** débloquant 4 mods élémentaires (*Cryo-Gel*, *Arc Tesla*, *Napalm Ω*, *Vortex 115*).
+  - **6 Archétypes Zombies & Boss** animés avec **animations d'effondrement 3D à la mort** :
     - *Zombie Infecté* (3 tenues), *Zombie Sprinteur*, *Chien de l'Enfer*, *Mutant Nova-6* (nuage toxique), *Brute Blindée* et Boss *Panzer Soldat Ω*.
-- **Complexe Géant Stylisé 260 × 260 m (9 secteurs interconnectés + 4 grands boulevards)** :
-  - *Esplanade du Commandement* (épave Blackhawk 3D, Armurerie, **Poste Radio QG**), *Centrale Tesla* (bobines Tesla & Interrupteur de Courant), *Mines Élément 115* (cristaux géants & MG-88 murale), *Labo Cryo-Génétique* (cuves & Boîte Mystère), *Observatoire Radar* (parabole géante rotative & Relais Radio Est), *Gare & Hangar Blindé* (train blindé & APC 6×6), *Bastion d'Artillerie*, *Cathédrale du Réacteur* (cœur à fusion & Pack-a-Punch) et *Bassin Bio-Omega* (Relais Radio Sud).
-- **Poste Radio Tactique & 10 Mercenaires PNJ 3D** :
-  - Recrutez jusqu'à 3 alliés PNJ simultanés en 3D pour combattre, soigner et vous réanimer, du *Moineau* (650 pts) jusqu'au légendaire **Carlos Gambinos ★** (7500 pts — Fedora noir & or, cigare ardent, 1400 PV, MG-88 Pack-a-Punch explosive et aura +25 % dégâts).
+- **Complexe Géant 260 × 260 m, 7 Atouts, Téléporteurs & Pièges** :
+  - 9 secteurs interconnectés avec **7 distributeurs Perk-a-Cola** (*Réanimation Rapide*, *Mastodonte*, *Passe-Passe*, *Double Coup II*, *Énergie*, *Tir Mortel*, *Décharge 115*), **4 Téléporteurs Quantiques 115**, **2 Pièges Tactiques** (Arc Tesla & Laser Plasma), Boîte Mystère, Pack-a-Punch et **Contrats Tactiques Radio**.
+- **Poste Radio, Ordres Tactiques `[T]`, Drone Gardien & 10 Mercenaires PNJ 3D** :
+  - Recrutez jusqu'à 3 alliés PNJ simultanés dont **Carlos Gambinos ★**, déployez le **Drone Gardien X-115** à l'Armurerie `[7]`, basculez les ordres d'escouade (*Escorte / Tenir Position / Assaut*) avec `[T]` et consultez vos médailles et le tableau tactique `[Tab]`.
 - **Multijoueur Coop par Salles (2–4 joueurs, sans code)** :
   - Créez une salle nommée et rejoignez directement les salles ouvertes dans le navigateur en direct (Internet P2P WebRTC via PeerJS ou Réseau Local multi-onglets).
 - **Menu Paramètres & Contrôles stylisé** :
@@ -36,7 +35,9 @@
 | Grenade Frag | `G` |
 | Changer d'arme | `1` – `3` ou Molette |
 | Acheter / Réparer / Courant / Réanimer | `E` |
+| Ordre Escouade PNJ (`Escorte` / `Tenir` / `Assaut`) | `T` |
 | Ping tactique | `F` ou `Clic Molette` |
+| Tableau Tactique | `Tab` |
 | Couper le son / Pause | `M` / `Échap` |
 
 ---

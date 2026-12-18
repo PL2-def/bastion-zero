@@ -18,6 +18,9 @@ export class MercenaryManager {
     this.overlayContainer = overlayContainer;
     this.activeMercs = new Map(); // mercId -> mercInstance
     this.maxActive = MAX_ACTIVE_MERCENARIES;
+    this.stance = 'ESCORT'; // 'ESCORT' | 'HOLD' | 'ASSAULT'
+    this.holdAnchor = new THREE.Vector3();
+    this._losRaycaster = new THREE.Raycaster();
   }
 
   clear() {
@@ -26,6 +29,54 @@ export class MercenaryManager {
       m.el?.remove();
     }
     this.activeMercs.clear();
+    this.stance = 'ESCORT';
+  }
+
+  getStanceLabel() {
+    if (this.stance === 'HOLD') return 'TENIR POSITION';
+    if (this.stance === 'ASSAULT') return 'ASSAUT LIBRE';
+    return 'ESCORTE';
+  }
+
+  cycleStance(anchorPos) {
+    const order = ['ESCORT', 'HOLD', 'ASSAULT'];
+    this.stance = order[(order.indexOf(this.stance) + 1) % order.length];
+    if (this.stance === 'HOLD' && anchorPos) {
+      this.holdAnchor.copy(anchorPos);
+    }
+    return { stance: this.stance, label: this.getStanceLabel() };
+  }
+
+  getTargetPositions() {
+    const out = [];
+    for (const m of this.activeMercs.values()) {
+      if (!m.downed) out.push({ id: m.id, pos: m.pos });
+    }
+    return out;
+  }
+
+  damageMercenary(mercId, amount, callbacks) {
+    const m = this.activeMercs.get(mercId);
+    if (!m || m.downed) return;
+    m.hp = Math.max(0, m.hp - amount);
+    if (m.hp <= 0) {
+      m.downed = true;
+      m.recoverTimer = 16;
+      callbacks?.onMercStatus?.(`${m.cfg.name} reprend son souffle (16s)...`, '#ff9d00');
+    }
+  }
+
+  teleportSquadNear(destPos, map) {
+    const list = Array.from(this.activeMercs.values());
+    list.forEach((m, idx) => {
+      const ang = (idx - 1) * 1.15;
+      m.pos.set(destPos.x + Math.cos(ang) * 2.4, destPos.y, destPos.z + Math.sin(ang) * 2.4);
+      map.resolveHorizontalCollision(m.pos, 0.48, m.pos.y, 1.8, false);
+      m.pos.y = map.getFloorHeight(m.pos.x, m.pos.z, m.pos.y);
+      m.group.position.copy(m.pos);
+      m.waypoint = null;
+      m.waypointTimer = 0;
+    });
   }
 
   getActiveList() {
@@ -585,21 +636,46 @@ export class MercenaryManager {
       }
       m.reviveProgress = 0;
 
-      // Priorité 2 : Suivre le joueur en formation tactique espacée
-      const formAngle = player.yaw + (idx === 0 ? 0.85 : (idx === 1 ? -0.85 : Math.PI));
-      const formRadius = 3.2 + (idx === 2 ? 1.0 : 0);
-      const desiredPos = new THREE.Vector3(
-        player.pos.x + Math.cos(formAngle) * formRadius,
-        player.pos.y,
-        player.pos.z - Math.sin(formAngle) * formRadius
-      );
+      // Priorité 2 : Mouvement tactique selon l'ordre d'escouade [T]
+      let anchorPos = player.pos;
+      let moveGoal = null;
+      let stopDist = 1.6;
 
-      // Téléportation de sécurité uniquement si bloqué très loin (> 65m)
-      if (m.pos.distanceTo(player.pos) > 68) {
-        m.pos.copy(desiredPos);
+      if (this.stance === 'HOLD') {
+        anchorPos = this.holdAnchor;
+      } else if (this.stance === 'ASSAULT') {
+        let nearestThreat = null;
+        let nearD = 32;
+        for (const e of enemies.enemies.values()) {
+          if (e.dead) continue;
+          const d = e.pos.distanceTo(m.pos);
+          if (d < nearD) {
+            nearD = d;
+            nearestThreat = e;
+          }
+        }
+        if (nearestThreat) {
+          moveGoal = nearestThreat.pos;
+          stopDist = Math.min(m.cfg.range * 0.65, 11);
+        }
+      }
+
+      if (!moveGoal) {
+        const formAngle = player.yaw + (idx === 0 ? 0.85 : (idx === 1 ? -0.85 : Math.PI));
+        const formRadius = 3.2 + (idx === 2 ? 1.0 : 0);
+        moveGoal = new THREE.Vector3(
+          anchorPos.x + Math.cos(formAngle) * formRadius,
+          anchorPos.y,
+          anchorPos.z - Math.sin(formAngle) * formRadius
+        );
+      }
+
+      // Téléportation de sécurité uniquement en mode ESCORT si bloqué très loin (> 68m)
+      if (this.stance === 'ESCORT' && m.pos.distanceTo(player.pos) > 68) {
+        m.pos.copy(moveGoal);
         m.pos.y = map.getFloorHeight(m.pos.x, m.pos.z, player.pos.y);
-      } else if (m.pos.distanceTo(desiredPos) > 1.6) {
-        this._moveMercenaryToward(m, desiredPos, dt, map, list, 1.0);
+      } else if (m.pos.distanceTo(moveGoal) > stopDist) {
+        this._moveMercenaryToward(m, moveGoal, dt, map, list, this.stance === 'ASSAULT' ? 1.12 : 1.0);
       } else {
         m.bodyRoot.position.y = 0;
         m.torsoPivot.rotation.x = 0.04;
@@ -609,26 +685,37 @@ export class MercenaryManager {
         m.kneeR.rotation.x *= 0.84;
       }
 
-      // Priorité 3 : Acquisition de cible & Tir
-      let bestEnemy = null;
-      let bestPriority = Infinity;
+      // Priorité 3 : Acquisition de cible avec vérification de ligne de vue
+      const muzzleOrigin = m.pos.clone().add(new THREE.Vector3(0, 1.42, 0));
+      const candidates = [];
       for (const e of enemies.enemies.values()) {
         if (e.dead) continue;
         const d = e.pos.distanceTo(m.pos);
         if (d > m.cfg.range) continue;
-        // Prioriser les Boss/Brutes pour les snipers/élites et les menaces proches du joueur
         const distPlayer = e.pos.distanceTo(player.pos);
         let prio = d * 0.6 + distPlayer * 0.5;
         if (e.cfg.isBoss || e.type === 'brute') prio -= 10;
-        if (prio < bestPriority) {
-          bestPriority = prio;
-          bestEnemy = e;
+        candidates.push({ e, prio });
+      }
+      candidates.sort((a, b) => a.prio - b.prio);
+
+      let bestEnemy = candidates[0]?.e || null;
+      let visibleEnemy = null;
+      if (m.fireCooldown <= 0 && candidates.length > 0) {
+        const limit = Math.min(5, candidates.length);
+        for (let ci = 0; ci < limit; ci++) {
+          const cand = candidates[ci].e;
+          const aimTest = cand.pos.clone().add(new THREE.Vector3(0, cand.cfg.height * 0.64, 0));
+          if (this._hasLineOfSight(muzzleOrigin, aimTest, map)) {
+            visibleEnemy = cand;
+            bestEnemy = cand;
+            break;
+          }
         }
       }
 
       if (bestEnemy) {
         const aimPt = bestEnemy.pos.clone().add(new THREE.Vector3(0, bestEnemy.cfg.height * 0.64, 0));
-        const muzzleOrigin = m.pos.clone().add(new THREE.Vector3(0, 1.42, 0));
         const dx = aimPt.x - muzzleOrigin.x;
         const dy = aimPt.y - muzzleOrigin.y;
         const dz = aimPt.z - muzzleOrigin.z;
@@ -645,9 +732,9 @@ export class MercenaryManager {
         m.headPivot.rotation.x = m.pitch * 0.55;
         m.aimPivot.rotation.x = m.pitch * 0.75;
 
-        if (m.fireCooldown <= 0) {
+        if (m.fireCooldown <= 0 && visibleEnemy) {
           m.fireCooldown = 1 / m.cfg.fireRate;
-          this._fireAtEnemy(m, muzzleOrigin, aimPt, bestEnemy, enemies, fx, sound, callbacks);
+          this._fireAtEnemy(m, muzzleOrigin, aimPt, visibleEnemy, enemies, fx, sound, callbacks);
         }
       } else {
         m.headPivot.rotation.x *= 0.9;
@@ -656,6 +743,17 @@ export class MercenaryManager {
 
       this._updateOverlayTag(m, camera, proj, w, h);
     }
+  }
+
+  _hasLineOfSight(origin, targetPt, map) {
+    const dir = new THREE.Vector3().subVectors(targetPt, origin);
+    const dist = dir.length();
+    if (dist < 0.8) return true;
+    dir.divideScalar(dist);
+    this._losRaycaster.set(origin, dir);
+    this._losRaycaster.far = dist - 0.35;
+    const hits = this._losRaycaster.intersectObjects(map.raycastMeshes, false);
+    return hits.length === 0;
   }
 
   _moveMercenaryToward(m, goalPos, dt, map, allMercs, speedMult = 1.0) {
