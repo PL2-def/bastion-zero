@@ -661,6 +661,25 @@ input, select {
   color: var(--green);
 }
 
+#gambinos-aura-badge {
+  margin-top: 6px;
+  font-size: 11px;
+  font-weight: 900;
+  color: #facc15;
+  text-shadow: 0 0 8px rgba(250, 204, 21, 0.55);
+  letter-spacing: 0.4px;
+}
+
+.merc-role-tag {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.5px;
+  color: #cbd5e1;
+  background: rgba(7, 11, 20, 0.78);
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+
 /* BAS DROITE : ARMES & MUNITIONS */
 .hud-bottom-right {
   position: fixed;
@@ -784,10 +803,12 @@ input, select {
   width: 100%;
 }
 
-.main-panel { max-width: 960px; }
+.main-panel { max-width: 1020px; }
 .lobby-panel { max-width: 900px; }
 .armory-panel { max-width: 860px; }
-.guide-panel { max-width: 820px; }
+.radio-panel { max-width: 1060px; }
+.settings-panel { max-width: 920px; }
+.guide-panel { max-width: 840px; }
 .small-panel { max-width: 440px; }
 
 .hero-header {
@@ -817,6 +838,7 @@ input, select {
 
 .pill.cyan { color: var(--cyan); border-color: rgba(0, 240, 255, 0.4); }
 .pill.amber { color: var(--amber); border-color: rgba(255, 157, 0, 0.4); }
+.pill.green { color: var(--green); border-color: rgba(34, 255, 136, 0.45); background: rgba(34, 255, 136, 0.1); }
 .pill.crimson { color: #fca5a5; border-color: rgba(220, 38, 38, 0.55); background: rgba(220, 38, 38, 0.16); }
 
 h1 {
@@ -1202,3 +1224,484 @@ input[type="text"]:focus, select:focus {
 
 .stat-tile .sv { font-size: 22px; font-weight: 900; color: var(--cyan); }
 .stat-tile .sl { font-size: 11px; color: var(--muted); }
+
+/* PROMO POSTE RADIO SOLO */
+.radio-promo-box {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.14), rgba(250, 204, 21, 0.08));
+  border: 1px solid rgba(34, 255, 136, 0.35);
+  margin: 4px 0;
+}
+
+.radio-promo-icon {
+  font-size: 24px;
+}
+
+.radio-promo-box strong {
+  font-size: 13px;
+  color: var(--green);
+  display: block;
+}
+
+.radio-promo-box p {
+  margin: 2px 0 0 0;
+  font-size: 12px;
+  color: #cbd5e1;
+  line-height: 1.35;
+}
+
+.radio-promo-box em {
+  color: #facc15;
+  font-style: normal;
+  font-weight: 800;
+}
+
+/* NAVIGATEUR DE SALLES MULTIJOUEUR */
+.create-room-row {
+  display: flex;
+  gap: 8px;
+}
+
+.create-room-row input {
+  flex: 1;
+}
+
+.rooms-browser-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 4px;
+}
+
+.rooms-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.7px;
+  color: var(--cyan);
+}
+
+.rooms-badge {
+  background: rgba(0, 240, 255, 0.16);
+  border: 1px solid rgba(0, 240, 255, 0.45);
+  color: var(--cyan);
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+}
+
+.rooms-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 165px;
+  min-height: 86px;
+  overflow-y: auto;
+  background: rgba(5, 9, 18, 0.65);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px;
+}
+
+.rooms-empty {
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+  padding: 22px 10px;
+}
+
+.room-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  background: rgba(18, 28, 46, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-left: 4px solid var(--cyan);
+  border-radius: 8px;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.room-item:hover {
+  border-color: rgba(0, 240, 255, 0.5);
+  background: rgba(24, 38, 62, 0.95);
+}
+
+.room-item-title {
+  font-size: 14px;
+  font-weight: 800;
+  color: #fff;
+}
+
+.room-item-meta {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 2px;
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.room-slots-pill {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--green);
+  background: rgba(34, 255, 136, 0.12);
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+/* POSTE RADIO — GRILLE DES 10 MERCENAIRES PNJ */
+.radio-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 12px;
+  max-height: 58vh;
+  overflow-y: auto;
+  padding-right: 4px;
+  margin-bottom: 16px;
+}
+
+.merc-card {
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-top: 3px solid var(--cyan);
+  border-radius: 12px;
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  position: relative;
+}
+
+.merc-card.hired {
+  background: rgba(16, 42, 38, 0.78);
+  border-color: rgba(34, 255, 136, 0.55);
+}
+
+.merc-card.legendary {
+  background: linear-gradient(145deg, rgba(45, 32, 8, 0.9), rgba(20, 16, 28, 0.94));
+  border: 1px solid rgba(250, 204, 21, 0.7);
+  border-top: 4px solid #facc15;
+  box-shadow: 0 0 22px rgba(250, 204, 21, 0.22);
+}
+
+.merc-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.merc-name {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 900;
+}
+
+.merc-role {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.merc-tier {
+  font-size: 10px;
+  font-weight: 900;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  letter-spacing: 0.6px;
+}
+
+.merc-tier.legend {
+  background: linear-gradient(90deg, #f59e0b, #fde047);
+  color: #1c1002;
+}
+
+.merc-stats-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.merc-stat-chip {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(7, 11, 20, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  color: #e2e8f0;
+}
+
+.merc-desc {
+  margin: 0;
+  font-size: 12px;
+  color: #cbd5e1;
+  line-height: 1.35;
+}
+
+.merc-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.merc-btn-group {
+  display: flex;
+  gap: 6px;
+}
+
+/* PARAMÈTRES & ONGLET CONTRÔLES STYLISÉ */
+.settings-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-bottom: 18px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.settings-header h2 {
+  margin: 0;
+}
+
+.settings-tabs {
+  display: flex;
+  gap: 6px;
+  background: rgba(6, 10, 18, 0.8);
+  padding: 5px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+}
+
+.settings-tab {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  font-weight: 800;
+  font-size: 13px;
+  padding: 8px 16px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.settings-tab:hover {
+  color: #fff;
+}
+
+.settings-tab.active {
+  background: linear-gradient(135deg, rgba(0, 240, 255, 0.22), rgba(56, 189, 248, 0.12));
+  color: var(--cyan);
+  box-shadow: inset 0 0 0 1px rgba(0, 240, 255, 0.45);
+}
+
+.settings-general-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 16px;
+}
+
+.settings-card {
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 18px;
+}
+
+.cyan-txt {
+  color: var(--cyan);
+}
+
+.controls-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+}
+
+.controls-hint {
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.layout-switch {
+  display: flex;
+  gap: 6px;
+}
+
+.layout-pill {
+  background: rgba(7, 11, 20, 0.85);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.layout-pill.active {
+  border-color: var(--cyan);
+  color: #04121d;
+  background: var(--cyan);
+}
+
+.controls-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 14px;
+  max-height: 54vh;
+  overflow-y: auto;
+}
+
+.controls-cat-card {
+  background: linear-gradient(180deg, rgba(22, 33, 54, 0.85), rgba(12, 19, 32, 0.9));
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 15px;
+}
+
+.cat-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.cat-header h3 {
+  margin: 0;
+  font-size: 13px;
+}
+
+.cat-header.cyan h3 { color: var(--cyan); }
+.cat-header.crimson h3 { color: #fb7185; }
+.cat-header.amber h3 { color: #facc15; }
+
+.cat-icon {
+  font-size: 17px;
+}
+
+.bind-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.bind-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.bind-action {
+  color: #dce7f5;
+  font-weight: 600;
+}
+
+.bind-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 25px;
+  padding: 0 7px;
+  font-family: 'Segoe UI', system-ui, monospace;
+  font-size: 11px;
+  font-weight: 900;
+  color: #f8fafc;
+  background: linear-gradient(180deg, #27354d 0%, #151e2e 100%);
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  border-bottom: 3px solid #090e17;
+  border-radius: 6px;
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.55);
+  letter-spacing: 0.5px;
+}
+
+.keycap.wide {
+  padding: 0 10px;
+}
+
+.keycap.mini {
+  min-width: 20px;
+  height: 20px;
+  font-size: 10px;
+  padding: 0 5px;
+}
+
+.keycap.accent {
+  background: linear-gradient(180deg, #0ea5e9 0%, #0369a1 100%);
+  border-color: var(--cyan);
+  border-bottom-color: #082f49;
+  color: #fff;
+}
+
+.mouse-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 25px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(0, 240, 255, 0.4);
+  color: var(--cyan);
+}
+
+.mouse-badge.left {
+  border-color: rgba(251, 113, 133, 0.55);
+  color: #fda4af;
+}
+
+.mouse-badge.right {
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #7dd3fc;
+}
+
+.key-or {
+  color: var(--muted);
+  font-size: 10px;
+  margin: 0 2px;
+}
+
+.settings-footer {
+  margin-top: 18px;
+  display: flex;
+  justify-content: flex-end;
+}

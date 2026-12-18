@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { WEAPONS, WEAPON_ORDER, GRENADE_CONFIG, MELEE_CONFIG } from './config.js';
-import { buildWeaponViewmodel, buildKnifeViewmodel, applyPackAPunchStyle } from './models-weapons.js';
+import { buildWeaponViewmodel, buildKnifeViewmodel, buildFragGrenadeMesh, applyPackAPunchStyle } from './models-weapons.js';
 
 export class WeaponSystem {
   constructor(mainScene) {
@@ -8,14 +8,17 @@ export class WeaponSystem {
     this.weaponScene = new THREE.Scene();
     this.weaponCamera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.02, 10);
 
-    const hemi = new THREE.HemisphereLight(0xeef6ff, 0x334155, 1.85);
+    const hemi = new THREE.HemisphereLight(0xf0f7ff, 0x475569, 2.2);
     this.weaponScene.add(hemi);
-    const keyLight = new THREE.DirectionalLight(0xffffff, 2.1);
-    keyLight.position.set(1.5, 2.5, 2.0);
+    const keyLight = new THREE.DirectionalLight(0xfffbeb, 2.6);
+    keyLight.position.set(1.8, 2.6, 2.2);
     this.weaponScene.add(keyLight);
-    const rimLight = new THREE.DirectionalLight(0x7dd3fc, 1.15);
-    rimLight.position.set(-1.5, 0.8, -1.2);
+    const rimLight = new THREE.DirectionalLight(0x7dd3fc, 1.55);
+    rimLight.position.set(-1.8, 1.1, -0.8);
     this.weaponScene.add(rimLight);
+    const fillLight = new THREE.DirectionalLight(0xe2e8f0, 1.1);
+    fillLight.position.set(-0.8, -1.2, 1.8);
+    this.weaponScene.add(fillLight);
 
     this.holder = new THREE.Group();
     this.weaponScene.add(this.holder);
@@ -65,13 +68,13 @@ export class WeaponSystem {
   }
 
   setGloveColor(hex) {
-    // Met à jour la bande lumineuse des gants
+    // Met à jour la bande lumineuse des gants et l'écran chrono du poignet
     const colorInt = parseInt(String(hex || '#00f0ff').replace('#', ''), 16) || 0x00f0ff;
     for (const m of [...Object.values(this.models), this.knifeModel]) {
       m.traverse((obj) => {
-        if (obj.material?.emissive && obj.geometry?.parameters?.height === 0.012) {
-          obj.material.color.setHex(colorInt);
-          obj.material.emissive.setHex(colorInt);
+        if (obj.userData?.isGloveAccent && obj.material) {
+          obj.material.color?.setHex(colorInt);
+          obj.material.emissive?.setHex(colorInt);
         }
       });
     }
@@ -390,13 +393,22 @@ export class WeaponSystem {
       }
     }
 
-    // Recul culasse / glissière et pompe
+    // Recul culasse / glissière, chien externe, pompe & rotation hélice plasma
     if (model?.userData?.bolt) {
-      model.userData.bolt.position.z = model.userData.boltRestZ + this.boltAnim * 0.045;
+      model.userData.bolt.position.z = model.userData.boltRestZ + this.boltAnim * 0.048;
+    }
+    if (model?.userData?.hammer) {
+      model.userData.hammer.rotation.x = -0.55 + Math.sin(this.boltAnim * Math.PI) * 0.72;
     }
     if (model?.userData?.pump) {
-      const pShift = Math.sin(this.pumpAnim * Math.PI) * 0.08;
+      const pShift = Math.sin(this.pumpAnim * Math.PI) * 0.085;
       model.userData.pump.position.z = model.userData.pumpRestZ + pShift;
+      if (model.userData.pumpHand) {
+        model.userData.pumpHand.position.z = (model.userData.pumpHandRestZ ?? model.userData.pumpRestZ) + pShift;
+      }
+    }
+    if (this.activeId === 'plasma' && model?.userData?.mag) {
+      model.userData.mag.rotation.z += dt * 2.4;
     }
 
     if (this.meleeAnim > 0) {
@@ -405,7 +417,8 @@ export class WeaponSystem {
       this.knifeModel.rotation.set(-swing * 0.4, swing * 0.85, swing * 0.4);
       this.holder.rotation.y = 0;
     } else {
-      this.holder.rotation.y = 0;
+      // Légère orientation naturelle de l'arme au jugé pour mettre en valeur les flancs sculptés & mains 3D
+      this.holder.rotation.y = (1 - this.adsFactor) * 0.085;
     }
 
     const cfg = this.getActiveConfig();
@@ -458,7 +471,8 @@ export class WeaponSystem {
 
     const papDmgMult = st.pap ? 2.1 : 1.0;
     const dtDmgMult = hasDoubleTap ? 1.35 : 1.0;
-    const dmgScale = (1 + player.damageLevel * 0.15) * papDmgMult * dtDmgMult;
+    const auraMult = player.auraDamageMult || 1.0;
+    const dmgScale = (1 + player.damageLevel * 0.15) * papDmgMult * dtDmgMult * auraMult;
 
     const useProjectile = cfg.type === 'projectile' || (cfg.explosiveOnPap && st.pap);
     if (useProjectile) {
@@ -674,7 +688,7 @@ export class WeaponSystem {
     const hits = this.raycaster.intersectObjects(enemies.getHitMeshes(), false);
     if (hits.length > 0 && hits[0].distance <= wallDist) {
       const h = hits[0];
-      const dmg = Math.round(MELEE_CONFIG.damage * (1 + player.damageLevel * 0.15));
+      const dmg = Math.round(MELEE_CONFIG.damage * (1 + player.damageLevel * 0.15) * (player.auraDamageMult || 1.0));
       callbacks?.onEnemyHit?.(h.object.userData.enemyId, dmg, false, 'melee', h.point);
       fx.spawnImpact(h.point, null, 0xff3344, 8);
       sound?.playHitmarker(false);
@@ -694,10 +708,7 @@ export class WeaponSystem {
     const vel = dir.multiplyScalar(GRENADE_CONFIG.throwSpeed);
     vel.y += 4.5;
 
-    const mesh = new THREE.Mesh(
-      new THREE.SphereGeometry(0.16, 10, 8),
-      new THREE.MeshStandardMaterial({ color: 0x22c55e, emissive: 0xef4444, emissiveIntensity: 1.4 })
-    );
+    const mesh = buildFragGrenadeMesh();
     mesh.position.copy(origin);
     this.mainScene.add(mesh);
 
@@ -740,7 +751,7 @@ export class WeaponSystem {
         const pos = g.pos.clone();
         fx.spawnExplosion(pos, GRENADE_CONFIG.radius, 0xff7700);
         sound?.playExplosion(1.0);
-        callbacks?.onExplosionDamage?.(pos, GRENADE_CONFIG.radius, GRENADE_CONFIG.damage, 'grenade');
+        callbacks?.onExplosionDamage?.(pos, GRENADE_CONFIG.radius, Math.round(GRENADE_CONFIG.damage * (player.auraDamageMult || 1.0)), 'grenade');
         this.mainScene.remove(g.mesh);
         this.grenades.splice(i, 1);
       }

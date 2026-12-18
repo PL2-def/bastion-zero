@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { PLAYER_COLORS, ARMORY_ITEMS, BO_POINTS, WEAPONS, POWERUPS } from './config.js';
+import { PLAYER_COLORS, ARMORY_ITEMS, MERCENARIES, BO_POINTS, WEAPONS, POWERUPS, GAME_MODES, DIFFICULTIES } from './config.js';
 import { SoundEngine } from './audio.js';
 import { InputManager } from './input.js';
 import { ArenaMap } from './map.js';
@@ -7,10 +7,11 @@ import { FXManager } from './fx.js';
 import { WeaponSystem } from './weapons.js';
 import { LocalPlayer } from './player.js';
 import { RemotePlayerManager } from './remote-player.js';
-import { BotAlly } from './bot-ally.js';
+import { MercenaryManager } from './mercenaries.js';
 import { EnemyManager } from './enemies.js';
-import { NetworkManager, generateRoomCode } from './net.js';
+import { NetworkManager } from './net.js';
 import { HUDManager } from './hud.js';
+import { TextureFactory } from './textures.js';
 
 const BEST_ENDLESS_KEY = 'bastion_zero_zombies_best_v2';
 
@@ -22,25 +23,38 @@ class BastionZeroGame {
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
     this.renderer.autoClear = false;
 
+    const studioEnv = TextureFactory.createStudioEnvironment(this.renderer);
     this.mainScene = new THREE.Scene();
-    this.mainCamera = new THREE.PerspectiveCamera(78, window.innerWidth / window.innerHeight, 0.1, 320);
+    this.mainScene.environment = studioEnv;
+    this.mainCamera = new THREE.PerspectiveCamera(78, window.innerWidth / window.innerHeight, 0.1, 480);
+
+    // Lampe tactique d'épaule du joueur pour révéler les reliefs PBR des zombies et alliés dans l'obscurité
+    this.flashlight = new THREE.SpotLight(0xeef6ff, 3.2, 32, Math.PI / 3.8, 0.58, 1.2);
+    this.flashlight.position.set(0.18, -0.12, 0.05);
+    this.flashlight.target.position.set(0, -0.08, -6);
+    this.mainCamera.add(this.flashlight);
+    this.mainCamera.add(this.flashlight.target);
+    this.mainScene.add(this.mainCamera);
 
     this.sound = new SoundEngine();
     this.input = new InputManager(this.canvas);
     this.map = new ArenaMap(this.mainScene);
     this.fx = new FXManager(this.mainScene, document.getElementById('floating-overlay'));
     this.weapons = new WeaponSystem(this.mainScene);
+    this.weapons.weaponScene.environment = studioEnv;
     this.player = new LocalPlayer();
     this.remotePlayers = new RemotePlayerManager(this.mainScene, document.getElementById('floating-overlay'));
-    this.botAlly = new BotAlly(this.mainScene);
+    this.mercenaries = new MercenaryManager(this.mainScene, document.getElementById('floating-overlay'));
     this.enemies = new EnemyManager(this.mainScene);
     this.net = new NetworkManager();
     this.hud = new HUDManager();
 
     this.appState = 'MENU';
-    this.matchConfig = { mode: 'zombies', difficulty: 'veteran', botAlly: true, isCoop: false };
+    this.matchConfig = { mode: 'zombies', difficulty: 'veteran', isCoop: false };
     this.powerupTimers = { instaKill: 0, doublePoints: 0 };
     this.reviveHoldTimer = 0;
     this.reviveTargetId = null;
@@ -121,12 +135,113 @@ class BastionZeroGame {
 
     const bestEndless = Number(localStorage.getItem(BEST_ENDLESS_KEY) || 0);
     document.getElementById('best-endless-badge').textContent = `RECORD SURVIE : MANCHE ${bestEndless}`;
+    this._applyKeyboardLayoutDisplay(s.keyboardLayout || 'azerty');
+  }
+
+  _applyKeyboardLayoutDisplay(layout) {
+    const isQwerty = layout === 'qwerty';
+    document.getElementById('btn-layout-azerty')?.classList.toggle('active', !isQwerty);
+    document.getElementById('btn-layout-qwerty')?.classList.toggle('active', isQwerty);
+    const keysMove = document.getElementById('keys-move');
+    if (keysMove) {
+      keysMove.innerHTML = isQwerty
+        ? '<kbd class="keycap">W</kbd><kbd class="keycap">A</kbd><kbd class="keycap">S</kbd><kbd class="keycap">D</kbd>'
+        : '<kbd class="keycap">Z</kbd><kbd class="keycap">Q</kbd><kbd class="keycap">S</kbd><kbd class="keycap">D</kbd>';
+    }
+    const adsAlt = document.getElementById('key-ads-alt');
+    if (adsAlt) adsAlt.textContent = isQwerty ? 'Q' : 'A';
+  }
+
+  _switchSettingsTab(tabName) {
+    const isControls = tabName === 'controls';
+    document.getElementById('tab-btn-general')?.classList.toggle('active', !isControls);
+    document.getElementById('tab-btn-controls')?.classList.toggle('active', isControls);
+    document.getElementById('settings-tab-general')?.classList.toggle('hidden', isControls);
+    document.getElementById('settings-tab-controls')?.classList.toggle('hidden', !isControls);
+  }
+
+  _renderRoomsBrowser(rooms = [], scanning = false) {
+    const listEl = document.getElementById('rooms-list');
+    const badgeEl = document.getElementById('rooms-count-badge');
+    if (!listEl || !badgeEl) return;
+
+    const selectedTransport = document.getElementById('coop-transport')?.value || 'webrtc';
+    const filtered = rooms.filter((r) => r.transport === selectedTransport || r.transport === 'local');
+    badgeEl.textContent = String(filtered.length);
+
+    if (filtered.length === 0) {
+      listEl.innerHTML = `<div class="rooms-empty">${
+        scanning
+          ? 'Recherche des salles publiques ouvertes...'
+          : 'Aucune salle ouverte pour le moment. Créez une salle ci-dessus ou cliquez sur Actualiser.'
+      }</div>`;
+      return;
+    }
+
+    listEl.innerHTML = '';
+    for (const r of filtered) {
+      const modeLbl = GAME_MODES[r.mode]?.id === 'extraction' ? 'Extraction' : 'Survie Zombies';
+      const diffLbl = DIFFICULTIES[r.difficulty]?.label || 'Vétéran';
+      const full = r.playersCount >= (r.maxPlayers || 4);
+      const item = document.createElement('div');
+      item.className = 'room-item';
+      item.style.borderLeftColor = r.hostColor || '#00f0ff';
+
+      const infoDiv = document.createElement('div');
+      const titleDiv = document.createElement('div');
+      titleDiv.className = 'room-item-title';
+      titleDiv.textContent = r.roomName || `Salle de ${r.hostName}`;
+
+      const metaDiv = document.createElement('div');
+      metaDiv.className = 'room-item-meta';
+      metaDiv.innerHTML = `
+        <span>Hôte : <strong style="color:${r.hostColor || '#00f0ff'}"></strong></span>
+        <span>• ${modeLbl} (${diffLbl})</span>
+        <span>• ${r.transport === 'local' ? 'Local' : 'P2P'}</span>
+        ${r.inProgress ? '<span style="color:#ff9d00">• En cours</span>' : ''}
+      `;
+      metaDiv.querySelector('strong').textContent = r.hostName || 'Agent';
+      infoDiv.append(titleDiv, metaDiv);
+
+      const rightDiv = document.createElement('div');
+      rightDiv.style.display = 'flex';
+      rightDiv.style.alignItems = 'center';
+      rightDiv.style.gap = '8px';
+      rightDiv.innerHTML = `
+        <span class="room-slots-pill">${r.playersCount}/${r.maxPlayers || 4}</span>
+        <button type="button" class="btn small primary" ${full ? 'disabled' : ''}>
+          ${full ? 'COMPLET' : 'REJOINDRE'}
+        </button>
+      `;
+      if (!full) {
+        rightDiv.querySelector('button').addEventListener('click', () => {
+          this._joinSelectedRoom(r);
+        });
+      }
+
+      item.append(infoDiv, rightDiv);
+      listEl.appendChild(item);
+    }
+  }
+
+  async _joinSelectedRoom(room) {
+    this.sound.init();
+    try {
+      this._setCoopStatus?.(`Connexion à la salle "${room.roomName}"...`, '');
+      await this.net.joinRoom(room.roomId, this._getProfile(), room.transport, room.roomName);
+      if (this.appState !== 'PLAYING') {
+        this._enterLobby();
+      }
+    } catch (err) {
+      this._setCoopStatus?.(err.message, 'err');
+      this.net.refreshRooms(document.getElementById('coop-transport').value);
+    }
   }
 
   _initMenuAndModals() {
     const showScreen = (id) => {
-      for (const sid of ['screen-menu', 'screen-lobby', 'modal-armory', 'modal-pause', 'modal-settings', 'modal-guide', 'screen-end']) {
-        document.getElementById(sid).classList.toggle('hidden', sid !== id);
+      for (const sid of ['screen-menu', 'screen-lobby', 'modal-radio', 'modal-armory', 'modal-pause', 'modal-settings', 'modal-guide', 'screen-end']) {
+        document.getElementById(sid)?.classList.toggle('hidden', sid !== id);
       }
     };
     this._showScreen = showScreen;
@@ -136,12 +251,12 @@ class BastionZeroGame {
       this.net.disconnect();
       const mode = document.getElementById('solo-mode').value;
       const difficulty = document.getElementById('solo-diff').value;
-      const botAlly = document.getElementById('chk-bot-ally').checked;
-      this._startMatch({ mode, difficulty, botAlly, isCoop: false, players: [] });
+      this._startMatch({ mode, difficulty, isCoop: false, players: [] });
     });
 
     const setCoopStatus = (msg, cls = '') => {
       const box = document.getElementById('coop-status');
+      if (!box) return;
       box.textContent = msg;
       box.className = `status-box ${cls}`;
     };
@@ -150,10 +265,11 @@ class BastionZeroGame {
     document.getElementById('btn-host-coop').addEventListener('click', async () => {
       this.sound.init();
       const transport = document.getElementById('coop-transport').value;
-      const code = generateRoomCode();
+      const profile = this._getProfile();
+      const customName = document.getElementById('input-room-name').value.trim() || `Escouade de ${profile.name}`;
       try {
-        setCoopStatus('Création du salon...', '');
-        await this.net.hostRoom(code, this._getProfile(), transport);
+        setCoopStatus(`Création de la salle "${customName}"...`, '');
+        await this.net.hostRoom(customName, profile, transport);
         this.net.setLobbyConfig({
           mode: document.getElementById('lobby-mode').value,
           difficulty: document.getElementById('lobby-diff').value
@@ -164,36 +280,27 @@ class BastionZeroGame {
       }
     });
 
-    document.getElementById('btn-join-coop').addEventListener('click', async () => {
-      this.sound.init();
-      const code = document.getElementById('input-room-code').value.trim().toUpperCase();
-      if (code.length < 4) {
-        setCoopStatus('Entrez un code d\'escouade valide (6 caractères).', 'warn');
-        return;
-      }
-      const transport = document.getElementById('coop-transport').value;
-      try {
-        setCoopStatus(`Connexion à ${code}...`, '');
-        await this.net.joinRoom(code, this._getProfile(), transport);
-        this._enterLobby();
-      } catch (err) {
-        setCoopStatus(err.message, 'err');
-      }
+    document.getElementById('btn-refresh-rooms').addEventListener('click', () => {
+      this.net.refreshRooms(document.getElementById('coop-transport').value);
+    });
+    document.getElementById('coop-transport').addEventListener('change', (e) => {
+      this.net.refreshRooms(e.target.value);
     });
 
     document.getElementById('btn-copy-invite').addEventListener('click', async () => {
       const url = new URL(window.location.href);
-      url.searchParams.set('room', this.net.roomCode);
+      url.searchParams.set('room', this.net.roomId);
+      url.searchParams.set('name', this.net.roomName);
       if (this.net.transport === 'local') url.searchParams.set('transport', 'local');
       else url.searchParams.delete('transport');
       try {
         await navigator.clipboard.writeText(url.toString());
-        document.getElementById('btn-copy-invite').textContent = 'Lien copié !';
+        document.getElementById('btn-copy-invite').textContent = '✓ Lien copié !';
         setTimeout(() => {
-          document.getElementById('btn-copy-invite').textContent = 'Copier lien d\'invitation';
+          document.getElementById('btn-copy-invite').textContent = '🔗 Copier lien direct vers la salle';
         }, 2000);
       } catch {
-        window.prompt('Copiez ce lien d\'invitation :', url.toString());
+        window.prompt('Copiez ce lien direct vers votre salle :', url.toString());
       }
     });
 
@@ -220,6 +327,7 @@ class BastionZeroGame {
       this.net.disconnect();
       this.appState = 'MENU';
       showScreen('screen-menu');
+      this.net.refreshRooms(document.getElementById('coop-transport').value);
     });
 
     document.getElementById('btn-lobby-start').addEventListener('click', () => {
@@ -232,11 +340,34 @@ class BastionZeroGame {
     let returnFromSettings = 'screen-menu';
     document.getElementById('btn-open-settings').addEventListener('click', () => {
       returnFromSettings = 'screen-menu';
+      this._switchSettingsTab('general');
+      showScreen('modal-settings');
+    });
+    document.getElementById('btn-open-controls').addEventListener('click', () => {
+      returnFromSettings = 'screen-menu';
+      this._switchSettingsTab('controls');
       showScreen('modal-settings');
     });
     document.getElementById('btn-pause-settings').addEventListener('click', () => {
       returnFromSettings = 'modal-pause';
+      this._switchSettingsTab('general');
       showScreen('modal-settings');
+    });
+    document.getElementById('btn-pause-controls').addEventListener('click', () => {
+      returnFromSettings = 'modal-pause';
+      this._switchSettingsTab('controls');
+      showScreen('modal-settings');
+    });
+    document.getElementById('tab-btn-general').addEventListener('click', () => this._switchSettingsTab('general'));
+    document.getElementById('tab-btn-controls').addEventListener('click', () => this._switchSettingsTab('controls'));
+
+    document.getElementById('btn-layout-azerty').addEventListener('click', () => {
+      this.input.saveSettings({ keyboardLayout: 'azerty' });
+      this._applyKeyboardLayoutDisplay('azerty');
+    });
+    document.getElementById('btn-layout-qwerty').addEventListener('click', () => {
+      this.input.saveSettings({ keyboardLayout: 'qwerty' });
+      this._applyKeyboardLayoutDisplay('qwerty');
     });
     document.getElementById('btn-close-settings').addEventListener('click', () => {
       const sens = Number(document.getElementById('opt-sens').value);
@@ -264,6 +395,7 @@ class BastionZeroGame {
     });
 
     document.getElementById('btn-close-armory').addEventListener('click', () => this._closeArmory());
+    document.getElementById('btn-close-radio').addEventListener('click', () => this._closeRadioPost());
     document.getElementById('btn-resume').addEventListener('click', () => this._resumePlay());
     document.getElementById('btn-quit-match').addEventListener('click', () => this._quitToMenu());
     document.getElementById('btn-replay').addEventListener('click', () => {
@@ -287,6 +419,7 @@ class BastionZeroGame {
       if (this.appState === 'PLAYING') this._pauseMatch();
       else if (this.appState === 'PAUSED') this._resumePlay();
       else if (this.appState === 'ARMORY') this._closeArmory();
+      else if (this.appState === 'RADIO') this._closeRadioPost();
     };
 
     this.player.onDamageTakenUI = (attackerPos) => {
@@ -313,6 +446,19 @@ class BastionZeroGame {
           const item = ARMORY_ITEMS[idxMap[e.code]];
           if (item) this._buyArmoryItem(item.id);
         }
+      } else if (this.appState === 'RADIO') {
+        if (e.code === 'KeyE') {
+          this._closeRadioPost();
+          return;
+        }
+        const radioMap = {
+          Digit1: 0, Digit2: 1, Digit3: 2, Digit4: 3, Digit5: 4,
+          Digit6: 5, Digit7: 6, Digit8: 7, Digit9: 8, Digit0: 9
+        };
+        if (radioMap[e.code] !== undefined) {
+          const merc = MERCENARIES[radioMap[e.code]];
+          if (merc) this._hireMercenary(merc.id);
+        }
       }
     });
   }
@@ -322,10 +468,15 @@ class BastionZeroGame {
       this._setCoopStatus?.(msg, level === 'ok' ? 'ok' : (level === 'warn' ? 'warn' : ''));
     };
 
-    this.net.onLobbyUpdate = (players, config) => {
-      document.getElementById('lobby-code-display').textContent = this.net.roomCode;
+    this.net.onRoomsUpdate = (rooms, scanning) => {
+      this._renderRoomsBrowser(rooms, scanning);
+    };
+
+    this.net.onLobbyUpdate = (players, config, roomName) => {
+      const titleEl = document.getElementById('lobby-room-name-display');
+      if (titleEl) titleEl.textContent = roomName || this.net.roomName || 'SALLE D\'ESCOUADE';
       document.getElementById('lobby-transport-badge').textContent =
-        this.net.transport === 'local' ? 'LOCAL (MULTI-ONGLETS)' : 'WEBRTC P2P';
+        this.net.transport === 'local' ? 'SALLE RÉSEAU LOCAL' : 'SALLE PUBLIQUE P2P';
 
       const listEl = document.getElementById('lobby-players');
       listEl.innerHTML = '';
@@ -352,7 +503,9 @@ class BastionZeroGame {
     this.net.onChat = (msg) => {
       const log = document.getElementById('lobby-chat-log');
       const line = document.createElement('div');
-      line.innerHTML = `<strong style="color:${msg.color || '#00f0ff'}">${msg.name}:</strong> `;
+      const author = msg.from || msg.name || 'Allié';
+      line.innerHTML = `<strong style="color:${msg.color || '#00f0ff'}"></strong> `;
+      line.querySelector('strong').textContent = `${author}:`;
       line.appendChild(document.createTextNode(msg.text));
       log.appendChild(line);
       log.scrollTop = log.scrollHeight;
@@ -362,7 +515,6 @@ class BastionZeroGame {
       this._startMatch({
         mode: payload.mode || 'zombies',
         difficulty: payload.difficulty || 'veteran',
-        botAlly: false,
         isCoop: true,
         players: payload.players || []
       });
@@ -502,13 +654,17 @@ class BastionZeroGame {
   _checkUrlInvite() {
     const params = new URLSearchParams(window.location.search);
     const room = params.get('room');
-    const transport = params.get('transport');
+    const roomName = params.get('name') || 'Salle Invitée';
+    const transport = params.get('transport') === 'local' ? 'local' : 'webrtc';
     if (transport === 'local') {
       document.getElementById('coop-transport').value = 'local';
     }
+    this.net.refreshRooms(document.getElementById('coop-transport').value);
     if (room) {
-      document.getElementById('input-room-code').value = room.toUpperCase().slice(0, 6);
-      this._setCoopStatus?.(`Code d'invitation "${room.toUpperCase()}" détecté — cliquez sur REJOINDRE.`, 'ok');
+      this._setCoopStatus?.(`Salle "${roomName}" détectée dans le lien — connexion automatique...`, 'ok');
+      setTimeout(() => {
+        this._joinSelectedRoom({ roomId: room, roomName, transport });
+      }, 350);
     }
   }
 
@@ -528,6 +684,7 @@ class BastionZeroGame {
     this.hud.clearKillfeed();
     this.fx.clear();
     this.remotePlayers.clear();
+    this.mercenaries.clear();
     this.map.resetMatchState();
 
     const players = cfg.players && cfg.players.length > 0 ? cfg.players : [{ id: this.net.localId }];
@@ -537,7 +694,6 @@ class BastionZeroGame {
     this.player.reset(spawnPos);
     this.weapons.reset();
     this.weapons.setGloveColor(this._getSelectedColorObj().hex);
-    this.botAlly.setEnabled(!cfg.isCoop && cfg.botAlly, spawnPos);
     this.enemies.startMatch(cfg.mode, cfg.difficulty, players.length);
 
     this.enemies.onWaveEvent = (ev, data) => {
@@ -589,6 +745,59 @@ class BastionZeroGame {
 
   _closeArmory() {
     this._resumePlay();
+  }
+
+  _openRadioPost() {
+    this.appState = 'RADIO';
+    this.input.setGameplayActive(false);
+    this.input.exitLock();
+    this._refreshRadioUI();
+    this._showScreen('modal-radio');
+  }
+
+  _closeRadioPost() {
+    this._resumePlay();
+  }
+
+  _refreshRadioUI() {
+    this.hud.renderRadioPost(this.player, this.mercenaries, {
+      onHire: (mercId) => this._hireMercenary(mercId),
+      onHeal: (mercId, healCost) => {
+        if (this.player.credits < healCost) return;
+        this.player.credits -= healCost;
+        this.mercenaries.healMercenary(mercId);
+        this.sound.playPickup();
+        this._refreshRadioUI();
+      },
+      onDismiss: (mercId) => {
+        this.mercenaries.dismissMercenary(mercId);
+        this.sound.playDryFire();
+        this._refreshRadioUI();
+      }
+    });
+  }
+
+  _hireMercenary(mercId) {
+    const cfg = MERCENARIES.find((m) => m.id === mercId);
+    if (!cfg || this.mercenaries.hasMercenary(mercId)) return;
+    if (this.mercenaries.getActiveCount() >= this.mercenaries.maxActive) {
+      this.sound.playDryFire();
+      return;
+    }
+    if (this.player.credits < cfg.cost) {
+      this.sound.playDryFire();
+      return;
+    }
+    this.player.credits -= cfg.cost;
+    const nearRadio = this.map.getNearestRadioPost(this.player.pos, 8) || { pos: this.player.pos };
+    const res = this.mercenaries.hireMercenary(mercId, nearRadio.pos);
+    if (res.ok) {
+      this.sound.playPowerOn();
+      const isCarlos = cfg.id === 'carlos_gambinos';
+      this.hud.showAnnouncement(isCarlos ? '★ CARLOS GAMBINOS EST DANS LA PLACE !' : `📻 RENFORT : ${cfg.name.toUpperCase()}`, 2.4);
+      this.hud.addKillfeed(`${isCarlos ? '★ ' : '📻 '}${cfg.name} a rejoint votre escouade !`, cfg.colorHex);
+    }
+    this._refreshRadioUI();
   }
 
   _buyArmoryItem(itemId) {
@@ -674,9 +883,10 @@ class BastionZeroGame {
     this.remotePlayers.clear();
     this.enemies.clear();
     this.weapons.clearProjectiles();
-    this.botAlly.setEnabled(false);
+    this.mercenaries.clear();
     this.map.setFogMode(false);
     this._showScreen('screen-menu');
+    this.net.refreshRooms(document.getElementById('coop-transport').value);
   }
 
   _getPointsMult() {
@@ -724,12 +934,20 @@ class BastionZeroGame {
         const bossBonus = e.cfg.isBoss ? e.cfg.credits : 0;
         const totalReward = Math.round((baseKillPts + bossBonus) * this.enemies.difficulty.creditMult) * this._getPointsMult();
 
+        const isMercKiller = MERCENARIES.some((m) => m.id === killerId);
         if (killerId === this.net.localId) {
           this.player.kills++;
           if (head) this.player.headshots++;
           this.player.credits += totalReward;
           this.player.score += totalReward + e.cfg.score;
-        } else if (killerId !== 'drone' && killerId !== 'nuke') {
+          this.hud.addKillfeed(`${e.cfg.name} éliminé${head ? ' (HEADSHOT)' : ''}`, head ? '#facc15' : '#00f0ff');
+        } else if (isMercKiller) {
+          const mercCfg = MERCENARIES.find((m) => m.id === killerId);
+          const assistPts = Math.round(35 * this._getPointsMult());
+          this.player.credits += assistPts;
+          this.player.score += assistPts;
+          this.hud.addKillfeed(`${mercCfg?.name || 'Mercenaire'} ➔ ${e.cfg.name} (+${assistPts} PTS)`, mercCfg?.colorHex || '#22ff88');
+        } else if (killerId !== 'nuke') {
           this.net.broadcast({
             type: 'game_event',
             event: 'kill_reward',
@@ -739,15 +957,15 @@ class BastionZeroGame {
             isHead: head,
             enemyName: e.cfg.name
           });
+          this.hud.addKillfeed(`${e.cfg.name} éliminé${head ? ' (HEADSHOT)' : ''}`, head ? '#facc15' : '#00f0ff');
         }
-        this.hud.addKillfeed(`${e.cfg.name} éliminé${head ? ' (HEADSHOT)' : ''}`, head ? '#facc15' : '#00f0ff');
       },
       {
         instaKill,
         onToxicDeath: (deathPos) => {
           this.sound.playExplosion(0.5);
           if (this.player.pos.distanceTo(deathPos) < 3.6) {
-            this.player.takeDamage(22, deathPos, this.sound, this.matchConfig.isCoop || this.botAlly.canRevivePlayer());
+            this.player.takeDamage(22, deathPos, this.sound, this.matchConfig.isCoop || this.mercenaries.canRevivePlayer());
           }
         }
       }
@@ -762,7 +980,13 @@ class BastionZeroGame {
       if (hitPoint) {
         this.fx.spawnFloatingText(hitPoint, isHead ? `${res.finalDmg}!` : `${res.finalDmg}`, isHead ? '#facc15' : '#ffffff', isHead);
       }
-    } else if (res && attackerId !== this.net.localId && attackerId !== 'drone' && attackerId !== 'nuke' && !res.killed) {
+    } else if (
+      res &&
+      attackerId !== this.net.localId &&
+      attackerId !== 'nuke' &&
+      !MERCENARIES.some((m) => m.id === attackerId) &&
+      !res.killed
+    ) {
       this.net.broadcast({
         type: 'game_event',
         event: 'hit_reward',
@@ -1149,7 +1373,16 @@ class BastionZeroGame {
       }
     }
 
-    // 9. Station d'Armurerie centrale
+    // 9. Poste Radio Tactique (Recrutement des 10 Mercenaires PNJ dont Carlos Gambinos)
+    const nearRadio = this.map.getNearestRadioPost(this.player.pos, 4.1);
+    if (nearRadio) {
+      if (this.input.consumePress('KeyE')) {
+        this._openRadioPost();
+      }
+      return { label: `[E] 📻 Ouvrir ${nearRadio.label} (Recruter Mercenaires PNJ)` };
+    }
+
+    // 10. Station d'Armurerie centrale
     if (this.player.pos.distanceTo(this.map.armoryPos) <= 4.0) {
       if (this.input.consumePress('KeyE')) {
         this._openArmory();
@@ -1172,6 +1405,7 @@ class BastionZeroGame {
       if (this.powerupTimers.instaKill > 0) this.powerupTimers.instaKill = Math.max(0, this.powerupTimers.instaKill - dt);
       if (this.powerupTimers.doublePoints > 0) this.powerupTimers.doublePoints = Math.max(0, this.powerupTimers.doublePoints - dt);
 
+      this.player.auraDamageMult = this.mercenaries.getDamageMultiplier(this.player.pos);
       this.player.update(dt, this.input, this.mainCamera, this.map, this.sound);
 
       this.weapons.update(dt, this.input, this.player, this.mainCamera, this.map, this.enemies, this.fx, this.sound, this.net, {
@@ -1188,7 +1422,7 @@ class BastionZeroGame {
       const interactInfo = this._updateInteractions(dt);
 
       if (this.net.isHost()) {
-        const allowDowned = this.matchConfig.isCoop || this.botAlly.canRevivePlayer();
+        const allowDowned = this.matchConfig.isCoop || this.mercenaries.canRevivePlayer();
         const targets = [];
         if (!this.player.downed && !this.player.dead) {
           targets.push({ id: this.net.localId, pos: this.player.pos });
@@ -1215,11 +1449,12 @@ class BastionZeroGame {
           }
         });
 
-        this.botAlly.update(dt, this.player, this.enemies, this.fx, this.sound, (eid, amt, head, wid, pt) => {
-          this._handleEnemyHit(eid, amt, head, wid, pt, 'drone');
+        this.mercenaries.update(dt, this.player, this.map, this.enemies, this.fx, this.sound, this.mainCamera, {
+          onHitEnemy: (eid, amt, head, mercId, pt) => this._handleEnemyHit(eid, amt, head, mercId, pt, mercId),
+          onMercStatus: (txt, col) => this.hud.addKillfeed(txt, col)
         });
 
-        const localOut = this.player.dead || (this.player.downed && !this.player.hasSelfRevive && !this.botAlly.canRevivePlayer() && !this.matchConfig.isCoop);
+        const localOut = this.player.dead || (this.player.downed && !this.player.hasSelfRevive && !this.mercenaries.canRevivePlayer() && !this.matchConfig.isCoop);
         let anyAllyUp = false;
         for (const rp of this.remotePlayers.players.values()) {
           if (!rp.downed && !rp.dead) anyAllyUp = true;
@@ -1264,7 +1499,9 @@ class BastionZeroGame {
             shield: Math.round(this.player.shield),
             downed: this.player.downed,
             dead: this.player.dead,
-            crouching: this.player.crouching
+            crouching: this.player.crouching,
+            w: this.weapons.activeId,
+            pap: Boolean(this.weapons.getActiveSlot()?.pap)
           };
 
           if (this.net.mode === 'client') {
@@ -1285,7 +1522,9 @@ class BastionZeroGame {
                 shield: Math.round(rp.shield),
                 downed: rp.downed,
                 dead: rp.dead,
-                crouching: rp.crouching
+                crouching: rp.crouching,
+                w: rp.weaponId || 'pistol',
+                pap: Boolean(rp.weaponPap)
               });
             }
             this.net.broadcast({
@@ -1312,6 +1551,7 @@ class BastionZeroGame {
         enemies: this.enemies,
         map: this.map,
         remotePlayers: this.remotePlayers,
+        mercenaries: this.mercenaries,
         fx: this.fx,
         input: this.input,
         net: this.net,
@@ -1330,11 +1570,11 @@ class BastionZeroGame {
       if (this.menuRenderAccum >= 0.08) {
         this.menuRenderAccum = 0;
         this.mainCamera.position.set(
-          Math.cos(this.elapsed * 0.12) * 48,
-          24,
-          Math.sin(this.elapsed * 0.12) * 48
+          Math.cos(this.elapsed * 0.10) * 78,
+          34,
+          Math.sin(this.elapsed * 0.10) * 78
         );
-        this.mainCamera.lookAt(0, 2, 0);
+        this.mainCamera.lookAt(0, 3, 0);
         this.renderer.clear();
         this.renderer.render(this.mainScene, this.mainCamera);
       }

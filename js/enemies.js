@@ -421,6 +421,22 @@ export class EnemyManager {
 
       e.pos.x += moveX * dt;
       e.pos.z += moveZ * dt;
+
+      // Séparation souple entre zombies pour former une vraie horde 3D sans superposition de modèles
+      for (const other of this.enemies.values()) {
+        if (other === e || other.dead || other.aiState !== 'CHASE') continue;
+        const sdx = e.pos.x - other.pos.x;
+        const sdz = e.pos.z - other.pos.z;
+        const minSep = (e.cfg.radius + other.cfg.radius) * 0.88;
+        const distSq = sdx * sdx + sdz * sdz;
+        if (distSq > 0.0001 && distSq < minSep * minSep) {
+          const dist = Math.sqrt(distSq);
+          const push = (minSep - dist) * Math.min(1, dt * 9);
+          e.pos.x += (sdx / dist) * push;
+          e.pos.z += (sdz / dist) * push;
+        }
+      }
+
       map.resolveHorizontalCollision(e.pos, e.cfg.radius, e.pos.y, e.cfg.height, false);
       const floorY = map.getFloorHeight(e.pos.x, e.pos.z, e.pos.y);
       e.pos.y += (floorY - e.pos.y) * Math.min(1, dt * 12);

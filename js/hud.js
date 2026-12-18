@@ -1,4 +1,4 @@
-import { WEAPONS, ARMORY_ITEMS, PERKS } from './config.js';
+import { WEAPONS, ARMORY_ITEMS, PERKS, MERCENARIES } from './config.js';
 
 const ROMAN_ROUNDS = ['', 'I', 'II', 'III', 'IV', 'V'];
 
@@ -44,6 +44,7 @@ export class HUDManager {
       hpBar: document.getElementById('hp-bar'),
       hpVal: document.getElementById('hp-val'),
       injectorBadge: document.getElementById('injector-badge'),
+      gambinosAuraBadge: document.getElementById('gambinos-aura-badge'),
       reloadWrap: document.getElementById('reload-bar-wrap'),
       reloadFill: document.getElementById('reload-bar-fill'),
       weaponName: document.getElementById('weapon-name'),
@@ -52,7 +53,10 @@ export class HUDManager {
       ammoReserve: document.getElementById('ammo-reserve'),
       weaponSlots: document.getElementById('weapon-slots'),
       armoryCredits: document.getElementById('armory-credits'),
-      armoryGrid: document.getElementById('armory-grid')
+      armoryGrid: document.getElementById('armory-grid'),
+      radioCredits: document.getElementById('radio-credits'),
+      radioSquadCount: document.getElementById('radio-squad-count'),
+      radioGrid: document.getElementById('radio-grid')
     };
 
     this.minimapCtx = this.el.minimap.getContext('2d');
@@ -161,6 +165,75 @@ export class HUDManager {
     }
   }
 
+  renderRadioPost(player, mercenaries, callbacks) {
+    if (!this.el.radioGrid) return;
+    this.el.radioCredits.textContent = `${player.credits} PTS`;
+    const activeCount = mercenaries.getActiveCount();
+    this.el.radioSquadCount.textContent = `ESCOUADE ACTIVE : ${activeCount} / ${mercenaries.maxActive} PNJ`;
+    this.el.radioGrid.innerHTML = '';
+
+    for (const m of MERCENARIES) {
+      const isCarlos = m.id === 'carlos_gambinos';
+      const activeInst = mercenaries.activeMercs.get(m.id);
+      const isHired = Boolean(activeInst);
+      const squadFull = !isHired && activeCount >= mercenaries.maxActive;
+      const healCost = Math.round(m.cost * 0.25);
+      const needsHeal = isHired && (activeInst.downed || activeInst.hp < activeInst.maxHp * 0.92);
+      const canHire = !isHired && !squadFull && player.credits >= m.cost;
+      const canHeal = isHired && needsHeal && player.credits >= healCost;
+
+      const wCfg = WEAPONS[m.weaponId];
+      const wLabel = wCfg ? (m.pap ? `${wCfg.papName || wCfg.shortName} ★` : wCfg.shortName) : m.weaponId;
+
+      const card = document.createElement('div');
+      card.className = [
+        'merc-card',
+        isCarlos ? 'legendary' : '',
+        isHired ? 'hired' : ''
+      ].filter(Boolean).join(' ');
+      if (!isCarlos) card.style.borderTopColor = m.colorHex;
+
+      card.innerHTML = `
+        <div>
+          <div class="merc-top">
+            <div>
+              <h4 class="merc-name" style="color:${m.colorHex}">[${m.key}] ${isCarlos ? '★ ' : ''}${m.name}</h4>
+              <div class="merc-role">${m.role}</div>
+            </div>
+            <span class="merc-tier ${isCarlos ? 'legend' : ''}">${isHired ? 'EN ESCOUADE' : m.tier}</span>
+          </div>
+          <div class="merc-stats-row" style="margin:8px 0">
+            <span class="merc-stat-chip">🔫 ${wLabel}</span>
+            <span class="merc-stat-chip">❤ ${m.hp} PV</span>
+            <span class="merc-stat-chip">⚡ Réa ${m.reviveTime}s</span>
+          </div>
+          <p class="merc-desc">${m.desc}</p>
+        </div>
+        <div class="merc-actions">
+          <span class="credits-val">${isHired ? (needsHeal ? `SOIN : ${healCost} PTS` : 'OPÉRATIONNEL') : `${m.cost} PTS`}</span>
+          <div class="merc-btn-group">
+            ${isHired
+              ? `
+                ${needsHeal ? `<button type="button" class="btn small primary btn-merc-heal" ${canHeal ? '' : 'disabled'}>SOIGNER</button>` : ''}
+                <button type="button" class="btn small danger btn-merc-dismiss">CONGÉDIER</button>
+              `
+              : `
+                <button type="button" class="btn small ${isCarlos ? 'accent' : 'primary'} btn-merc-hire" ${canHire ? '' : 'disabled'}>
+                  ${squadFull ? 'COMPLET (3/3)' : 'RECRUTER'}
+                </button>
+              `
+            }
+          </div>
+        </div>
+      `;
+
+      card.querySelector('.btn-merc-hire')?.addEventListener('click', () => callbacks?.onHire?.(m.id));
+      card.querySelector('.btn-merc-heal')?.addEventListener('click', () => callbacks?.onHeal?.(m.id, healCost));
+      card.querySelector('.btn-merc-dismiss')?.addEventListener('click', () => callbacks?.onDismiss?.(m.id));
+      this.el.radioGrid.appendChild(card);
+    }
+  }
+
   update(dt, ctx) {
     const {
       player,
@@ -168,6 +241,7 @@ export class HUDManager {
       enemies,
       map,
       remotePlayers,
+      mercenaries,
       fx,
       input,
       net,
@@ -298,6 +372,9 @@ export class HUDManager {
     this.el.hpBar.classList.toggle('low', player.hp <= 45);
     this.el.hpVal.textContent = String(Math.ceil(player.hp));
     this.el.injectorBadge.classList.toggle('hidden', !player.hasSelfRevive);
+    if (this.el.gambinosAuraBadge) {
+      this.el.gambinosAuraBadge.classList.toggle('hidden', !(player.auraDamageMult > 1.01));
+    }
 
     if (player.downed) {
       this.el.downedBanner.classList.remove('hidden');
@@ -353,7 +430,8 @@ export class HUDManager {
     }
     this.el.weaponSlots.innerHTML = slotsHtml;
 
-    if (remotePlayers.players.size > 0) {
+    const mercList = mercenaries ? mercenaries.getActiveList() : [];
+    if (remotePlayers.players.size > 0 || mercList.length > 0) {
       let sqHtml = '';
       for (const rp of remotePlayers.players.values()) {
         sqHtml += `
@@ -365,21 +443,37 @@ export class HUDManager {
           </div>
         `;
       }
+      for (const m of mercList) {
+        const isCarlos = m.cfg.id === 'carlos_gambinos';
+        sqHtml += `
+          <div class="squad-member-hud" style="border-left-color:${m.cfg.colorHex}">
+            <div class="sm-top">
+              <span>${isCarlos ? '★ ' : '📻 '}${m.cfg.name}</span>
+              <span>${m.downed ? `REPOS ${Math.ceil(m.recoverTimer)}s` : `${Math.ceil(m.hp)} PV`}</span>
+            </div>
+          </div>
+        `;
+      }
       this.el.squadHud.innerHTML = sqHtml;
     } else {
       this.el.squadHud.innerHTML = '';
     }
 
-    this._drawMinimap(player, map, enemies, remotePlayers, fx);
+    this._drawMinimap(player, map, enemies, remotePlayers, mercList, fx);
   }
 
-  _drawMinimap(player, map, enemies, remotePlayers, fx) {
+  _drawMinimap(player, map, enemies, remotePlayers, mercList, fx) {
     const ctx = this.minimapCtx;
     const size = 176;
-    const scale = size / (map.halfSize * 2);
+    // Fenêtre radar tactique centrée sur le joueur (144m x 144m) pour une lisibilité parfaite sur la carte 260x260m
+    const viewHalf = 72;
+    const scale = size / (viewHalf * 2);
+    const camX = Math.max(-map.halfSize + viewHalf, Math.min(map.halfSize - viewHalf, player.pos.x));
+    const camZ = Math.max(-map.halfSize + viewHalf, Math.min(map.halfSize - viewHalf, player.pos.z));
+
     const toMap = (x, z) => ({
-      mx: (x + map.halfSize) * scale,
-      my: (z + map.halfSize) * scale
+      mx: (x - (camX - viewHalf)) * scale,
+      my: (z - (camZ - viewHalf)) * scale
     });
 
     ctx.clearRect(0, 0, size, size);
@@ -388,8 +482,11 @@ export class HUDManager {
 
     for (const r of map.minimapRects) {
       const p = toMap(r.x, r.z);
+      const rw = Math.max(1.5, r.w * scale);
+      const rd = Math.max(1.5, r.d * scale);
+      if (p.mx + rw < 0 || p.mx > size || p.my + rd < 0 || p.my > size) continue;
       ctx.fillStyle = r.color;
-      ctx.fillRect(p.mx, p.my, Math.max(1.5, r.w * scale), Math.max(1.5, r.d * scale));
+      ctx.fillRect(p.mx, p.my, rw, rd);
     }
 
     // Portes verrouillées
@@ -400,10 +497,17 @@ export class HUDManager {
       ctx.fillRect(dp.mx - 3, dp.my - 3, 6, 6);
     }
 
+    // Postes Radio 📻
+    ctx.font = 'bold 10px sans-serif';
+    for (const rp of map.radioPosts || []) {
+      const rpt = toMap(rp.pos.x, rp.pos.z);
+      ctx.fillStyle = '#22ff88';
+      ctx.fillText('R', rpt.mx - 4, rpt.my + 4);
+    }
+
     // Icônes clés : Courant (⚡), Boîte Mystère (?), Pack-a-Punch (★), Armurerie (●)
     const pwr = toMap(map.powerSwitchPos.x, map.powerSwitchPos.z);
     ctx.fillStyle = map.powerOn ? '#22ff88' : '#facc15';
-    ctx.font = 'bold 10px sans-serif';
     ctx.fillText('⚡', pwr.mx - 4, pwr.my + 4);
 
     const mb = toMap(map.mysteryBox.pos.x, map.mysteryBox.pos.z);
@@ -426,7 +530,7 @@ export class HUDManager {
       const ep = toMap(e.pos.x, e.pos.z);
       ctx.fillStyle = e.cfg.isBoss ? '#ff1e56' : (e.cfg.isDog ? '#ff9d00' : '#ff4444');
       ctx.beginPath();
-      ctx.arc(ep.mx, ep.my, e.cfg.isBoss ? 3.8 : 2.1, 0, Math.PI * 2);
+      ctx.arc(ep.mx, ep.my, e.cfg.isBoss ? 4.0 : 2.2, 0, Math.PI * 2);
       ctx.fill();
     }
 
@@ -439,13 +543,20 @@ export class HUDManager {
       ctx.stroke();
     }
 
-    // Coéquipiers
+    // Mercenaires PNJ recrutés
+    for (const m of mercList) {
+      const mp = toMap(m.pos.x, m.pos.z);
+      ctx.fillStyle = m.downed ? '#fb923c' : m.cfg.colorHex;
+      ctx.fillRect(mp.mx - 2.6, mp.my - 2.6, 5.2, 5.2);
+    }
+
+    // Coéquipiers humains
     for (const rp of remotePlayers.players.values()) {
       if (rp.dead) continue;
       const mp = toMap(rp.pos.x, rp.pos.z);
       ctx.fillStyle = rp.downed ? '#ff2a55' : rp.colorHex;
       ctx.beginPath();
-      ctx.arc(mp.mx, mp.my, 3.0, 0, Math.PI * 2);
+      ctx.arc(mp.mx, mp.my, 3.2, 0, Math.PI * 2);
       ctx.fill();
     }
 

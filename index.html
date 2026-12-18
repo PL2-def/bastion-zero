@@ -16,7 +16,7 @@
 <body>
   <canvas id="game-canvas"></canvas>
 
-  <!-- OVERLAYS PROJETÉS (Textes dégâts, noms alliés, pings) -->
+  <!-- OVERLAYS PROJETÉS (Textes dégâts, noms alliés & PNJ, pings) -->
   <div id="floating-overlay"></div>
 
   <!-- HUD EN JEU -->
@@ -40,7 +40,7 @@
     <div class="hud-top-left">
       <div class="radar-box">
         <canvas id="minimap" width="176" height="176"></canvas>
-        <div id="sector-label" class="radar-label">COUR DE QUARANTAINE</div>
+        <div id="sector-label" class="radar-label">ESPLANADE DU COMMANDEMENT</div>
         <div id="power-status" class="power-badge off">⚡ COURANT : COUPÉ</div>
       </div>
       <div id="squad-hud"></div>
@@ -87,7 +87,7 @@
 
     <div id="downed-banner" class="hidden">
       <div class="downed-title">⚠ VOUS ÊTES À TERRE</div>
-      <div id="downed-sub" class="downed-sub">Un coéquipier doit maintenir [E] près de vous</div>
+      <div id="downed-sub" class="downed-sub">Un allié ou mercenaire PNJ peut vous réanimer</div>
     </div>
 
     <div id="interact-prompt" class="hidden">
@@ -112,6 +112,7 @@
         <span id="hp-val" class="vital-num">100</span>
       </div>
       <div id="injector-badge" class="hidden">💉 AUTO-RÉA ACTIF</div>
+      <div id="gambinos-aura-badge" class="hidden">★ AURA CARLOS GAMBINOS (+25 % DÉGÂTS)</div>
     </div>
 
     <div class="hud-bottom-right">
@@ -140,17 +141,18 @@
       <header class="hero-header">
         <div>
           <div class="badge-row">
-            <span class="pill crimson">ÉDITION ZOMBIES • STYLE BLACK OPS</span>
-            <span class="pill cyan">SOLO &amp; COOP P2P (2–4 JOUEURS)</span>
-            <span class="pill amber">100% STATIQUE • GITHUB PAGES</span>
+            <span class="pill crimson">ÉDITION ZOMBIES • CITADELLE 260×260M</span>
+            <span class="pill cyan">SALLES COOP EN DIRECT (2–4 JOUEURS)</span>
+            <span class="pill amber">10 MERCENAIRES PNJ • CARLOS GAMBINOS ★</span>
             <span id="best-endless-badge" class="pill">RECORD SURVIE : MANCHE 0</span>
           </div>
           <h1>BASTION ZÉRO — ZOMBIES</h1>
-          <p class="subtitle">Complexe 120×120m en 5 secteurs : Courant, Portes, Barricades, Boîte Mystère, Pack-a-Punch, 5 Atouts &amp; 8 Armes 3D détaillées.</p>
+          <p class="subtitle">Complexe géant 260×260m en 9 secteurs stylisés : Salles Coop sans code, Poste Radio 10 Mercenaires 3D, Boîte Mystère &amp; Pack-a-Punch.</p>
         </div>
         <div class="header-actions">
           <button id="btn-open-guide" class="btn ghost">Guide Zombies</button>
-          <button id="btn-open-settings" class="btn ghost">Paramètres</button>
+          <button id="btn-open-controls" class="btn ghost">🎮 Contrôles</button>
+          <button id="btn-open-settings" class="btn ghost">⚙ Paramètres</button>
         </div>
       </header>
 
@@ -168,8 +170,8 @@
       <div class="mode-grid">
         <!-- CARTE SOLO -->
         <section class="card">
-          <h2>SURVIE SOLO</h2>
-          <p class="card-desc">Affrontez les manches de zombies seul ou appuyé par le Drone Escorte MK-IV.</p>
+          <h2>OPÉRATION SOLO</h2>
+          <p class="card-desc">Explorez les 9 secteurs de la Citadelle et recrutez vos alliés PNJ aux Postes Radio.</p>
           <div class="form-group">
             <label for="solo-mode">Mode de jeu</label>
             <select id="solo-mode">
@@ -185,54 +187,71 @@
               <option value="nightmare">Cauchemar (1.3x PV &amp; dégâts)</option>
             </select>
           </div>
-          <label class="checkbox-row">
-            <input type="checkbox" id="chk-bot-ally" checked />
-            <span>Activer le <strong>Drone Escorte IA MK-IV</strong> (tir d'appui + 1 réanimation)</span>
-          </label>
+          <div class="radio-promo-box">
+            <span class="radio-promo-icon">📻</span>
+            <div>
+              <strong>Poste Radio Tactique en jeu</strong>
+              <p>Recrutez jusqu'à 3 mercenaires 3D parmi 10 spécialistes, dont le légendaire <em>Carlos Gambinos ★</em> !</p>
+            </div>
+          </div>
           <button id="btn-start-solo" class="btn primary full">LANCER LA MANCHE 1</button>
         </section>
 
-        <!-- CARTE COOP -->
+        <!-- CARTE MULTIJOUEUR SALLES -->
         <section class="card">
-          <h2>ESCOUADE COOP (2–4 JOUEURS)</h2>
-          <p class="card-desc">Jouez ensemble sans serveur grâce au P2P WebRTC ou en local multi-onglets.</p>
+          <h2>SALLES MULTIJOUEUR COOP (2–4)</h2>
+          <p class="card-desc">Créez votre salle nommée ou rejoignez directement une salle ouverte en un clic.</p>
+
           <div class="form-group">
-            <label for="coop-transport">Transport réseau</label>
+            <label for="coop-transport">Réseau de salles</label>
             <select id="coop-transport">
-              <option value="webrtc">Internet P2P (WebRTC — PeerJS)</option>
-              <option value="local">Local / Hors-ligne (Multi-onglets)</option>
+              <option value="webrtc">Salles Publiques Internet (P2P WebRTC)</option>
+              <option value="local">Salles Réseau Local / Multi-onglets</option>
             </select>
           </div>
-          <button id="btn-host-coop" class="btn accent full">HÉBERGER UNE ESCOUADE</button>
-          <div class="divider">OU REJOINDRE</div>
-          <div class="join-row">
-            <input id="input-room-code" type="text" maxlength="6" placeholder="CODE (EX: X7K9P2)" />
-            <button id="btn-join-coop" class="btn secondary">REJOINDRE</button>
+
+          <div class="create-room-row">
+            <input id="input-room-name" type="text" maxlength="26" placeholder="Nom de la salle (ex: Escouade Alpha)" />
+            <button id="btn-host-coop" class="btn accent">➕ CRÉER</button>
           </div>
-          <div id="coop-status" class="status-box">Prêt pour la connexion coopérative.</div>
+
+          <div class="rooms-browser-header">
+            <div class="rooms-title-wrap">
+              <span>SALLES DISPONIBLES</span>
+              <span id="rooms-count-badge" class="rooms-badge">0</span>
+            </div>
+            <button id="btn-refresh-rooms" class="btn small ghost" type="button">↻ Actualiser</button>
+          </div>
+
+          <div id="rooms-list" class="rooms-list">
+            <div class="rooms-empty">Recherche de salles actives...</div>
+          </div>
+
+          <div id="coop-status" class="status-box">Sélectionnez une salle ouverte ou créez la vôtre.</div>
         </section>
       </div>
     </div>
   </div>
 
-  <!-- SALON D'ESCOUADE (LOBBY COOP) -->
+  <!-- SALON D'ESCOUADE (LOBBY SALLE COOP) -->
   <div id="screen-lobby" class="screen-overlay hidden">
     <div class="panel lobby-panel">
       <div class="lobby-top">
         <div>
-          <span class="pill cyan" id="lobby-transport-badge">WEBRTC P2P</span>
-          <h2>SALON D'ESCOUADE</h2>
+          <div class="badge-row">
+            <span class="pill cyan" id="lobby-transport-badge">SALLE PUBLIQUE P2P</span>
+            <span class="pill green">OUVERTE DANS LA LISTE</span>
+          </div>
+          <h2 id="lobby-room-name-display">SALLE D'ESCOUADE</h2>
         </div>
         <div class="room-code-box">
-          <span class="code-label">CODE :</span>
-          <span id="lobby-code-display" class="code-val">------</span>
-          <button id="btn-copy-invite" class="btn small primary">Copier lien d'invitation</button>
+          <button id="btn-copy-invite" class="btn small primary">🔗 Copier lien direct vers la salle</button>
         </div>
       </div>
 
       <div class="lobby-grid">
         <div class="lobby-col">
-          <h3>AGENTS CONNECTÉS (MAX 4)</h3>
+          <h3>AGENTS DANS LA SALLE (MAX 4)</h3>
           <div id="lobby-players" class="players-list"></div>
 
           <div class="lobby-config" id="lobby-host-config">
@@ -255,7 +274,7 @@
         </div>
 
         <div class="lobby-col">
-          <h3>RADIO D'ESCOUADE</h3>
+          <h3>RADIO DE SALLE</h3>
           <div id="lobby-chat-log" class="chat-log"></div>
           <div class="chat-input-row">
             <input id="lobby-chat-input" type="text" maxlength="140" placeholder="Message à l'escouade..." />
@@ -265,9 +284,33 @@
       </div>
 
       <div class="lobby-footer">
-        <button id="btn-lobby-leave" class="btn danger">Quitter le salon</button>
+        <button id="btn-lobby-leave" class="btn danger">Quitter la salle</button>
         <div id="lobby-wait-msg" class="muted">En attente que l'hôte lance l'opération...</div>
         <button id="btn-lobby-start" class="btn primary hidden">LANCER LA MANCHE 1</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODALE POSTE RADIO — RECRUTEMENT DES 10 MERCENAIRES PNJ -->
+  <div id="modal-radio" class="screen-overlay hidden">
+    <div class="panel radio-panel">
+      <div class="modal-header">
+        <div>
+          <div class="badge-row">
+            <span class="pill green">📻 FRÉQUENCE CHIFFRÉE 115.4 MHz</span>
+            <span id="radio-squad-count" class="pill cyan">ESCOUADE ACTIVE : 0 / 3 PNJ</span>
+          </div>
+          <h2>POSTE RADIO — RECRUTEMENT MERCENAIRES</h2>
+          <p class="muted">Appelez jusqu'à 3 alliés PNJ simultanés en renfort. Ils vous suivent, combattent en 3D et vous réaniment.</p>
+        </div>
+        <div class="credits-big">POINTS : <span id="radio-credits">500 PTS</span></div>
+      </div>
+
+      <div id="radio-grid" class="radio-grid"></div>
+
+      <div class="modal-footer">
+        <span class="muted">Raccourcis : touches [1]–[9] et [0] (Carlos Gambinos ★) • [E] / [Échap] pour fermer</span>
+        <button id="btn-close-radio" class="btn primary">RETOUR AU COMBAT</button>
       </div>
     </div>
   </div>
@@ -278,7 +321,7 @@
       <div class="modal-header">
         <div>
           <h2>STATION D'ARMURERIE</h2>
-          <p class="muted">Équipements tactiques de survie (les Atouts &amp; Pack-a-Punch sont dans les secteurs).</p>
+          <p class="muted">Équipements tactiques de survie (les Mercenaires PNJ se recrutent au Poste Radio 📻).</p>
         </div>
         <div class="credits-big">POINTS : <span id="armory-credits">500 PTS</span></div>
       </div>
@@ -296,69 +339,198 @@
       <h2>OPÉRATION EN PAUSE</h2>
       <div class="stack-btns">
         <button id="btn-resume" class="btn primary full">REPRENDRE LE COMBAT</button>
-        <button id="btn-pause-settings" class="btn ghost full">PARAMÈTRES</button>
+        <button id="btn-pause-controls" class="btn ghost full">🎮 CONTRÔLES</button>
+        <button id="btn-pause-settings" class="btn ghost full">⚙ PARAMÈTRES</button>
         <button id="btn-quit-match" class="btn danger full">QUITTER LA MISSION</button>
       </div>
     </div>
   </div>
 
-  <!-- PARAMÈTRES -->
+  <!-- PARAMÈTRES (AVEC ONGLET GÉNÉRAL/AUDIO & ONGLET CONTRÔLES STYLISÉ) -->
   <div id="modal-settings" class="screen-overlay hidden">
-    <div class="panel small-panel">
-      <h2>PARAMÈTRES</h2>
-      <div class="form-group">
-        <label>Sensibilité souris : <span id="val-sens">1.0</span></label>
-        <input id="opt-sens" type="range" min="0.3" max="2.5" step="0.1" value="1.0" />
+    <div class="panel settings-panel">
+      <div class="settings-header">
+        <h2>PARAMÈTRES &amp; CONTRÔLES</h2>
+        <div class="settings-tabs">
+          <button id="tab-btn-general" type="button" class="settings-tab active">⚙ Général &amp; Audio</button>
+          <button id="tab-btn-controls" type="button" class="settings-tab">🎮 Contrôles</button>
+        </div>
       </div>
-      <div class="form-group">
-        <label>Champ de vision (FOV) : <span id="val-fov">78°</span></label>
-        <input id="opt-fov" type="range" min="65" max="105" step="1" value="78" />
+
+      <!-- ONGLET 1 : GÉNÉRAL & AUDIO -->
+      <div id="settings-tab-general" class="settings-pane">
+        <div class="settings-general-grid">
+          <div class="settings-card">
+            <h3>VISÉE &amp; CAMÉRA</h3>
+            <div class="form-group">
+              <label>Sensibilité souris : <strong id="val-sens" class="cyan-txt">1.0</strong></label>
+              <input id="opt-sens" type="range" min="0.3" max="2.5" step="0.1" value="1.0" />
+            </div>
+            <div class="form-group">
+              <label>Champ de vision (FOV) : <strong id="val-fov" class="cyan-txt">78°</strong></label>
+              <input id="opt-fov" type="range" min="65" max="105" step="1" value="78" />
+            </div>
+          </div>
+
+          <div class="settings-card">
+            <h3>AUDIO &amp; AMBIANCE</h3>
+            <div class="form-group">
+              <label>Volume principal : <strong id="val-vol" class="cyan-txt">65%</strong></label>
+              <input id="opt-vol" type="range" min="0" max="100" step="5" value="65" />
+            </div>
+            <label class="checkbox-row">
+              <input type="checkbox" id="opt-music" checked />
+              <span>Musique d'ambiance Zombies</span>
+            </label>
+            <label class="checkbox-row">
+              <input type="checkbox" id="opt-mute" />
+              <span>Couper tout le son <kbd class="keycap mini">M</kbd></span>
+            </label>
+          </div>
+        </div>
       </div>
-      <div class="form-group">
-        <label>Volume audio : <span id="val-vol">65%</span></label>
-        <input id="opt-vol" type="range" min="0" max="100" step="5" value="65" />
+
+      <!-- ONGLET 2 : CONTRÔLES CLAIRS & STYLISÉS -->
+      <div id="settings-tab-controls" class="settings-pane hidden">
+        <div class="controls-toolbar">
+          <span class="controls-hint">Disposition affichée (le jeu détecte automatiquement AZERTY et QWERTY) :</span>
+          <div class="layout-switch">
+            <button id="btn-layout-azerty" type="button" class="layout-pill active">AZERTY (Z Q S D)</button>
+            <button id="btn-layout-qwerty" type="button" class="layout-pill">QWERTY (W A S D)</button>
+          </div>
+        </div>
+
+        <div class="controls-cards-grid">
+          <!-- Mobilité -->
+          <div class="controls-cat-card">
+            <div class="cat-header cyan">
+              <span class="cat-icon">🏃</span>
+              <h3>DÉPLACEMENT &amp; MOBILITÉ</h3>
+            </div>
+            <div class="bind-list">
+              <div class="bind-row">
+                <span class="bind-action">Se déplacer</span>
+                <span class="bind-keys" id="keys-move">
+                  <kbd class="keycap">Z</kbd><kbd class="keycap">Q</kbd><kbd class="keycap">S</kbd><kbd class="keycap">D</kbd>
+                </span>
+              </div>
+              <div class="bind-row">
+                <span class="bind-action">Sprinter</span>
+                <span class="bind-keys"><kbd class="keycap wide">MAJ</kbd></span>
+              </div>
+              <div class="bind-row">
+                <span class="bind-action">Sauter</span>
+                <span class="bind-keys"><kbd class="keycap wide">ESPACE</kbd></span>
+              </div>
+              <div class="bind-row">
+                <span class="bind-action">S'accroupir / Glissade</span>
+                <span class="bind-keys"><kbd class="keycap">CTRL</kbd><span class="key-or">ou</span><kbd class="keycap">C</kbd></span>
+              </div>
+              <div class="bind-row">
+                <span class="bind-action">Rotation clavier</span>
+                <span class="bind-keys"><kbd class="keycap">←</kbd><kbd class="keycap">→</kbd></span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Combat -->
+          <div class="controls-cat-card">
+            <div class="cat-header crimson">
+              <span class="cat-icon">🎯</span>
+              <h3>COMBAT &amp; ARSENAL</h3>
+            </div>
+            <div class="bind-list">
+              <div class="bind-row">
+                <span class="bind-action">Tirer</span>
+                <span class="bind-keys"><span class="mouse-badge left">🖱 Clic Gauche</span><span class="key-or">/</span><kbd class="keycap">K</kbd></span>
+              </div>
+              <div class="bind-row">
+                <span class="bind-action">Viser (ADS / Lunette)</span>
+                <span class="bind-keys"><span class="mouse-badge right">🖱 Clic Droit</span><span class="key-or">/</span><kbd class="keycap" id="key-ads-alt">A</kbd></span>
+              </div>
+              <div class="bind-row">
+                <span class="bind-action">Recharger l'arme</span>
+                <span class="bind-keys"><kbd class="keycap">R</kbd></span>
+              </div>
+              <div class="bind-row">
+                <span class="bind-action">Couteau Bowie (+130 pts)</span>
+                <span class="bind-keys"><kbd class="keycap">V</kbd></span>
+              </div>
+              <div class="bind-row">
+                <span class="bind-action">Grenade Frag M67</span>
+                <span class="bind-keys"><kbd class="keycap">G</kbd></span>
+              </div>
+              <div class="bind-row">
+                <span class="bind-action">Changer d'arme</span>
+                <span class="bind-keys"><kbd class="keycap">1</kbd><kbd class="keycap">2</kbd><kbd class="keycap">3</kbd><span class="mouse-badge">Molette</span></span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tactique & Radio -->
+          <div class="controls-cat-card">
+            <div class="cat-header amber">
+              <span class="cat-icon">📻</span>
+              <h3>POSTE RADIO, INTERACTIONS &amp; SYSTÈME</h3>
+            </div>
+            <div class="bind-list">
+              <div class="bind-row">
+                <span class="bind-action">Acheter / Poste Radio PNJ / Courant</span>
+                <span class="bind-keys"><kbd class="keycap accent">E</kbd></span>
+              </div>
+              <div class="bind-row">
+                <span class="bind-action">Réparer barricade / Réanimer allié</span>
+                <span class="bind-keys"><kbd class="keycap wide accent">MAINTENIR E</kbd></span>
+              </div>
+              <div class="bind-row">
+                <span class="bind-action">Ping tactique 3D</span>
+                <span class="bind-keys"><kbd class="keycap">F</kbd><span class="key-or">ou</span><span class="mouse-badge">Clic Molette</span></span>
+              </div>
+              <div class="bind-row">
+                <span class="bind-action">Lancer la manche suivante</span>
+                <span class="bind-keys"><kbd class="keycap wide">ENTRÉE</kbd></span>
+              </div>
+              <div class="bind-row">
+                <span class="bind-action">Couper / Activer l'audio</span>
+                <span class="bind-keys"><kbd class="keycap">M</kbd></span>
+              </div>
+              <div class="bind-row">
+                <span class="bind-action">Pause / Fermer un menu</span>
+                <span class="bind-keys"><kbd class="keycap wide">ÉCHAP</kbd><span class="key-or">/</span><kbd class="keycap">P</kbd></span>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
-      <label class="checkbox-row">
-        <input type="checkbox" id="opt-music" checked />
-        <span>Musique d'ambiance Zombies</span>
-      </label>
-      <label class="checkbox-row">
-        <input type="checkbox" id="opt-mute" />
-        <span>Couper tout le son [M]</span>
-      </label>
-      <button id="btn-close-settings" class="btn primary full">ENREGISTRER &amp; FERMER</button>
+
+      <div class="settings-footer">
+        <button id="btn-close-settings" class="btn primary">ENREGISTRER &amp; FERMER</button>
+      </div>
     </div>
   </div>
 
-  <!-- GUIDE CONTRÔLES & ZOMBIES -->
+  <!-- GUIDE ZOMBIES -->
   <div id="modal-guide" class="screen-overlay hidden">
     <div class="panel guide-panel">
-      <h2>GUIDE BLACK OPS ZOMBIES &amp; CONTRÔLES</h2>
+      <h2>GUIDE CITADELLE BASTION ZÉRO (260×260M)</h2>
       <div class="guide-grid">
         <div>
-          <h3>DÉPLACEMENT &amp; COMBAT</h3>
-          <ul class="key-list">
-            <li><span>Déplacement (AZERTY / QWERTY)</span><strong>Z Q S D / W A S D</strong></li>
-            <li><span>Sprint / Saut</span><strong>Maj / Espace</strong></li>
-            <li><span>Accroupir / Glissade</span><strong>Ctrl ou C</strong></li>
-            <li><span>Tirer / Viser (ADS)</span><strong>Clic Gauche / Clic Droit</strong></li>
-            <li><span>Recharger / Couteau</span><strong>R / V</strong></li>
-            <li><span>Grenade Frag</span><strong>G</strong></li>
-            <li><span>Armes équipées</span><strong>Touches 1–3 / Molette</strong></li>
-            <li><span>Interagir / Réparer / Acheter</span><strong>E (ou maintenir)</strong></li>
-            <li><span>Ping tactique d'escouade</span><strong>F ou Clic Molette</strong></li>
-            <li><span>Couper le son / Pause</span><strong>M / Échap</strong></li>
+          <h3>9 SECTEURS INTERCONNECTÉS</h3>
+          <ul class="tips-list">
+            <li><strong>Esplanade Centrale :</strong> Point de départ, Armurerie, <strong>Poste Radio QG</strong> et épave Blackhawk.</li>
+            <li><strong>Ailes Ouest &amp; Mines 115 :</strong> Bobines Tesla, <strong>Interrupteur de Courant</strong>, cristaux 115 et MG-88 murale.</li>
+            <li><strong>Ailes Est &amp; Observatoire Radar :</strong> Cuves Cryo, <strong>Boîte Mystère (950 pts)</strong>, Radar géant et Sniper DMR-X.</li>
+            <li><strong>Ailes Nord &amp; Bastion Artillerie :</strong> Train blindé, APC 6×6, Double Coup II et canons de siège.</li>
+            <li><strong>Ailes Sud &amp; Docks Omega :</strong> Cœur à Fusion, <strong>Pack-a-Punch (5000 pts)</strong> et bassins de refroidissement.</li>
           </ul>
         </div>
         <div>
-          <h3>MÉCANIQUES ZOMBIES</h3>
+          <h3>POSTE RADIO &amp; SURVIE</h3>
           <ul class="tips-list">
-            <li><strong>Points :</strong> +10 par balle touchée, +60 kill, +100 headshot, +130 couteau, +10 par planche réparée.</li>
-            <li><strong>Courant (Centrale Ouest) :</strong> Activez l'interrupteur pour alimenter les Atouts et les lumières.</li>
-            <li><strong>Boîte Mystère (Labo Est, 950 pts) :</strong> Obtenez LMG MG-88, Canon Helios Ω ou le <strong>Ray Gun X-935</strong> !</li>
-            <li><strong>Pack-a-Punch (Réacteur Sud, 5000 pts) :</strong> Améliore l'arme équipée (dégâts ×2.1, M1911 → Mustang &amp; Sally explosif).</li>
-            <li><strong>5 Atouts :</strong> Réanimation Rapide (QR), Mastodonte 250 PV (JG), Passe-Passe (SC), Double Coup II (DT), Énergie (SU).</li>
-            <li><strong>Bonus :</strong> Munitions Max, Mort Instantanée, Double Points x2, Bombe Nucléaire, Charpentier.</li>
+            <li><strong>10 Mercenaires PNJ 3D :</strong> Ouvrez un Poste Radio 📻 (<kbd class="keycap mini">E</kbd>) pour recruter jusqu'à 3 alliés simultanés.</li>
+            <li><strong>Carlos Gambinos ★ (7500 pts) :</strong> Le Parrain ultime — 1400 PV, MG-88 Pack-a-Punch explosive, aura <strong>+25 % dégâts</strong> et réanimation en 1,1 s !</li>
+            <li><strong>5 Atouts (Perk-a-Cola) :</strong> Réanimation Rapide, Mastodonte (250 PV), Passe-Passe, Double Coup II et Énergie.</li>
+            <li><strong>Salles Coop :</strong> Créez une salle nommée dans le menu principal pour que vos amis la rejoignent en 1 clic dans la liste.</li>
           </ul>
         </div>
       </div>

@@ -13,13 +13,14 @@
     - *Vulcan MG-88*, *Ray Gun X-935*, *Canon Helios Ω*
   - **6 Archétypes Zombies & Boss** animés (marche, boitement, griffures, escalade de fenêtres, galop) :
     - *Zombie Infecté* (3 tenues), *Zombie Sprinteur*, *Chien de l'Enfer*, *Mutant Nova-6* (nuage toxique), *Brute Blindée* et Boss *Panzer Soldat Ω*.
-- **Complexe 120 × 120 m en 5 secteurs interconnectés** :
-  - *Cour de Quarantaine* (point de départ, Jeep militaire, Armurerie), *Centrale Électrique* (turbines & Interrupteur de Courant), *Labo Élément 115* (cuves & Boîte Mystère), *Hangar Blindé* (conteneurs, camion, passerelle), *Chambre du Réacteur* (Pack-a-Punch) + 4 coursives d'angle.
-- **Systèmes Black Ops Zombies** :
-  - Points par balle touchée (`+10`), élimination (`+60`), headshot (`+100`), couteau (`+130`) et réparation de barricades (`+10`).
-  - **8 Portes déblocables** et **8 Barricades à 5 planches** destructibles par les zombies et réparables (`[E]`).
-  - **Courant Principal**, **Boîte Mystère 3D**, **Pack-a-Punch**, **4 Achats Muraux à la craie**, **5 Atouts (Perk-a-Cola)** (*Réanimation Rapide*, *Mastodonte 250 PV*, *Passe-Passe*, *Double Coup II*, *Énergie*) et **5 Bonus Power-Ups** (*Munitions Max*, *Mort Instantanée*, *Double Points x2*, *Bombe Nucléaire*, *Charpentier*).
-  - **Coop P2P (2–4 joueurs)** via WebRTC (PeerJS) ou Local multi-onglets (`BroadcastChannel`).
+- **Complexe Géant Stylisé 260 × 260 m (9 secteurs interconnectés + 4 grands boulevards)** :
+  - *Esplanade du Commandement* (épave Blackhawk 3D, Armurerie, **Poste Radio QG**), *Centrale Tesla* (bobines Tesla & Interrupteur de Courant), *Mines Élément 115* (cristaux géants & MG-88 murale), *Labo Cryo-Génétique* (cuves & Boîte Mystère), *Observatoire Radar* (parabole géante rotative & Relais Radio Est), *Gare & Hangar Blindé* (train blindé & APC 6×6), *Bastion d'Artillerie*, *Cathédrale du Réacteur* (cœur à fusion & Pack-a-Punch) et *Bassin Bio-Omega* (Relais Radio Sud).
+- **Poste Radio Tactique & 10 Mercenaires PNJ 3D** :
+  - Recrutez jusqu'à 3 alliés PNJ simultanés en 3D pour combattre, soigner et vous réanimer, du *Moineau* (650 pts) jusqu'au légendaire **Carlos Gambinos ★** (7500 pts — Fedora noir & or, cigare ardent, 1400 PV, MG-88 Pack-a-Punch explosive et aura +25 % dégâts).
+- **Multijoueur Coop par Salles (2–4 joueurs, sans code)** :
+  - Créez une salle nommée et rejoignez directement les salles ouvertes dans le navigateur en direct (Internet P2P WebRTC via PeerJS ou Réseau Local multi-onglets).
+- **Menu Paramètres & Contrôles stylisé** :
+  - Onglets *Général & Audio* et *Contrôles* avec touches mécaniques visuelles et bascule d'affichage AZERTY / QWERTY.
 
 ---
 

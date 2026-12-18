@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { TextureFactory } from './textures.js';
 import { PERKS, WEAPONS } from './config.js';
 import { buildWorldWeaponMesh } from './models-weapons.js';
+import { latheAlongZ } from './sculpt3d.js';
 
 export class ArenaMap {
   constructor(scene) {
@@ -9,40 +10,44 @@ export class ArenaMap {
     this.group = new THREE.Group();
     this.scene.add(this.group);
 
-    this.halfSize = 60; // Map 120m x 120m
-    this.colliders = [];     // { minX, maxX, minY, maxY, minZ, maxZ, isWall, isWindow, disabled }
-    this.ramps = [];         // { axis: 'x'|'z', minX, maxX, minZ, maxZ, start, end, yStart, yEnd }
+    this.halfSize = 130; // Carte géante 260m x 260m (67 600 m², 9 secteurs stylisés)
+    this.colliders = [];
+    this.ramps = [];
     this.raycastMeshes = [];
     this.minimapRects = [];
     this.barrels = [];
     this.barrelMeshes = [];
     this.relayZones = [];
 
-    this.doors = [];         // { id, label, cost, pos, w, h, d, mesh, collider, open, animProgress, connects: [z1, z2] }
-    this.barricades = [];    // { id, zoneId, pos, outsideSpawnPos, insideEntryPos, dirX, dirZ, planks, maxPlanks, plankMeshes, collider }
-    this.perkMachines = [];  // { id, name, pos, group, light, screenMat }
-    this.wallBuys = [];      // { id, weaponId, cost, pos }
+    this.doors = [];
+    this.barricades = [];
+    this.perkMachines = [];
+    this.wallBuys = [];
+    this.radioPosts = []; // [{ id, label, pos, beaconMat, dishMesh }]
     this.emergencyLights = [];
     this.mainLights = [];
     this.beaconCones = [];
     this.fans = [];
+    this.reactorRings = [];
+    this.radarDish = null;
+    this.teslaArcs = [];
 
     this.powerOn = false;
-    this.powerSwitchPos = new THREE.Vector3(-48, 0, 0);
+    this.powerSwitchPos = new THREE.Vector3(-75, 0, -14);
     this.powerLever = null;
     this.powerIndicatorMat = null;
 
-    this.armoryPos = new THREE.Vector3(0, 0, 0);
+    this.armoryPos = new THREE.Vector3(0, 0, -2);
     this.armoryRing = null;
     this.armoryCrystal = null;
 
-    this.packAPunchPos = new THREE.Vector3(0, 2.0, 44);
+    this.packAPunchPos = new THREE.Vector3(0, 2.2, 73);
     this.papRollers = [];
     this.papRing = null;
 
     this.mysteryBox = {
-      pos: new THREE.Vector3(42, 0, -10),
-      state: 'IDLE', // IDLE | ROLLING | READY
+      pos: new THREE.Vector3(62, 0, -18),
+      state: 'IDLE',
       timer: 0,
       chosenWeaponId: null,
       lidGroup: null,
@@ -52,17 +57,17 @@ export class ArenaMap {
     };
 
     this.spawnPoints = [
-      new THREE.Vector3(-15.8, 0, -15.8),
-      new THREE.Vector3(15.8, 0, -15.8),
-      new THREE.Vector3(-15.8, 0, 15.8),
-      new THREE.Vector3(15.8, 0, 15.8)
+      new THREE.Vector3(-25.5, 0, -25.5),
+      new THREE.Vector3(25.5, 0, -25.5),
+      new THREE.Vector3(-25.5, 0, 25.5),
+      new THREE.Vector3(25.5, 0, 25.5)
     ];
 
     this.playerSpawns = [
-      new THREE.Vector3(0, 0, 8),
-      new THREE.Vector3(-5, 0, 8),
-      new THREE.Vector3(5, 0, 8),
-      new THREE.Vector3(0, 0, -8)
+      new THREE.Vector3(0, 0, 12),
+      new THREE.Vector3(-6, 0, 12),
+      new THREE.Vector3(6, 0, 12),
+      new THREE.Vector3(0, 0, 18)
     ];
 
     this.navNodes = [];
@@ -74,57 +79,63 @@ export class ArenaMap {
   }
 
   _buildLighting() {
-    this.scene.background = new THREE.Color(0x050810);
-    this.scene.fog = new THREE.FogExp2(0x050810, 0.0085);
+    this.scene.background = new THREE.Color(0x060a14);
+    this.scene.fog = new THREE.FogExp2(0x060a14, 0.0046);
 
-    this.hemiLight = new THREE.HemisphereLight(0x93b4db, 0x1e293b, 1.15);
+    this.hemiLight = new THREE.HemisphereLight(0x9ec5f0, 0x1e293b, 1.25);
     this.group.add(this.hemiLight);
 
-    const moonDir = new THREE.DirectionalLight(0xc7dcf5, 1.35);
-    moonDir.position.set(38, 65, -28);
+    const moonDir = new THREE.DirectionalLight(0xd4e6ff, 1.45);
+    moonDir.position.set(68, 105, -52);
     moonDir.castShadow = true;
     moonDir.shadow.mapSize.set(2048, 2048);
-    moonDir.shadow.camera.near = 10;
-    moonDir.shadow.camera.far = 180;
-    const d = 66;
+    moonDir.shadow.camera.near = 15;
+    moonDir.shadow.camera.far = 310;
+    const d = 128;
     moonDir.shadow.camera.left = -d;
     moonDir.shadow.camera.right = d;
     moonDir.shadow.camera.top = d;
     moonDir.shadow.camera.bottom = -d;
-    moonDir.shadow.bias = -0.0005;
+    moonDir.shadow.bias = -0.0006;
     this.group.add(moonDir);
 
-    // Lumières d'urgence (actives quand courant OFF)
+    // Lumières d'ambiance stylisées par secteur (actives même courant coupé)
     const emergCoords = [
-      [0, 5.5, 0, 0x00e5ff, 4.2, 36],
-      [-36, 5.5, 0, 0xff4433, 4.0, 34],
-      [36, 5.5, 0, 0x22ff66, 3.8, 34],
-      [0, 5.5, -36, 0xff7722, 3.8, 34],
-      [0, 5.5, 38, 0xa855f7, 3.8, 34]
+      [0, 7.5, 0, 0x00e5ff, 4.8, 52],
+      [-55, 7.0, 0, 0xff5533, 4.4, 48],
+      [-104, 7.5, 0, 0x10b981, 4.8, 54],
+      [55, 7.0, 0, 0x22ff88, 4.4, 48],
+      [104, 8.0, 0, 0x38bdf8, 4.6, 54],
+      [0, 7.5, -58, 0xff9d00, 4.4, 50],
+      [0, 7.5, -106, 0xf59e0b, 4.2, 50],
+      [0, 7.5, 58, 0xc084fc, 4.8, 52],
+      [0, 7.5, 106, 0x2dd4bf, 4.4, 50]
     ];
     for (const [x, y, z, col, inten, dist] of emergCoords) {
-      const l = new THREE.PointLight(col, inten, dist, 1.5);
+      const l = new THREE.PointLight(col, inten, dist, 1.4);
       l.position.set(x, y, z);
       this.group.add(l);
       this.emergencyLights.push({ light: l, baseIntensity: inten });
     }
 
-    // Lumières principales (actives quand courant ON)
+    // Éclairage haute puissance du complexe (actif quand courant ON)
     const mainCoords = [
-      [0, 6.5, 0, 0xbbeeff, 3.8, 38],
-      [-38, 6.0, 0, 0x38bdf8, 4.2, 36],
-      [-38, 6.0, -14, 0xff9d00, 2.8, 28],
-      [38, 6.0, 0, 0x44ff88, 4.0, 36],
-      [38, 6.0, 12, 0x00f0ff, 2.8, 28],
-      [0, 6.5, -38, 0xfacc15, 4.0, 38],
-      [0, 6.5, 40, 0xc084fc, 4.5, 40],
-      [-36, 5.0, -36, 0x60a5fa, 2.4, 24],
-      [36, 5.0, -36, 0x60a5fa, 2.4, 24],
-      [-36, 5.0, 36, 0x60a5fa, 2.4, 24],
-      [36, 5.0, 36, 0x60a5fa, 2.4, 24]
+      [0, 8.5, 0, 0xdbeafe, 4.5, 58],
+      [-55, 8.0, 0, 0x38bdf8, 4.8, 54],
+      [-104, 8.5, 0, 0x34d399, 4.8, 56],
+      [55, 8.0, 0, 0x4ade80, 4.6, 54],
+      [104, 8.5, 0, 0x7dd3fc, 4.8, 56],
+      [0, 8.5, -58, 0xfde047, 4.6, 56],
+      [0, 8.5, -106, 0xfbbf24, 4.4, 54],
+      [0, 8.5, 58, 0xe879f9, 5.2, 58],
+      [0, 8.5, 106, 0x2dd4bf, 4.6, 54],
+      [-60, 6.5, -60, 0x60a5fa, 3.6, 44],
+      [60, 6.5, -60, 0x60a5fa, 3.6, 44],
+      [-60, 6.5, 60, 0xa78bfa, 3.6, 44],
+      [60, 6.5, 60, 0xa78bfa, 3.6, 44]
     ];
     for (const [x, y, z, col, inten, dist] of mainCoords) {
-      const l = new THREE.PointLight(col, 0, dist, 1.4);
+      const l = new THREE.PointLight(col, 0, dist, 1.35);
       l.position.set(x, y, z);
       this.group.add(l);
       this.mainLights.push({ light: l, targetIntensity: inten });
@@ -132,51 +143,75 @@ export class ArenaMap {
   }
 
   _buildSky() {
-    // Ciel étoilé
-    const starCount = 700;
+    // Voûte étoilée dense + nébuleuse colorée
+    const starCount = 1400;
     const positions = new Float32Array(starCount * 3);
+    const colors = new Float32Array(starCount * 3);
     for (let i = 0; i < starCount; i++) {
       const theta = Math.random() * Math.PI * 2;
-      const phi = Math.random() * Math.PI * 0.45;
-      const r = 175 + Math.random() * 55;
+      const phi = Math.random() * Math.PI * 0.47;
+      const r = 240 + Math.random() * 85;
       positions[i * 3] = Math.cos(theta) * Math.sin(phi) * r;
-      positions[i * 3 + 1] = Math.cos(phi) * r + 15;
+      positions[i * 3 + 1] = Math.cos(phi) * r + 18;
       positions[i * 3 + 2] = Math.sin(theta) * Math.sin(phi) * r;
+      const tint = i % 5 === 0 ? [0.4, 0.9, 1.0] : (i % 7 === 0 ? [0.85, 0.6, 1.0] : [0.85, 0.93, 1.0]);
+      colors[i * 3] = tint[0];
+      colors[i * 3 + 1] = tint[1];
+      colors[i * 3 + 2] = tint[2];
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    this.group.add(new THREE.Points(geo, new THREE.PointsMaterial({ color: 0x99d9ff, size: 1.0, transparent: true, opacity: 0.72 })));
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    this.group.add(new THREE.Points(geo, new THREE.PointsMaterial({ size: 1.35, vertexColors: true, transparent: true, opacity: 0.85 })));
 
-    // Lune blafarde
+    // Lune géante avec halo atmosphérique
     const moon = new THREE.Mesh(
-      new THREE.SphereGeometry(9, 16, 12),
-      new THREE.MeshBasicMaterial({ color: 0xdbeafe })
+      new THREE.SphereGeometry(14, 20, 16),
+      new THREE.MeshBasicMaterial({ color: 0xe2f1ff })
     );
-    moon.position.set(85, 110, -85);
+    moon.position.set(145, 155, -135);
     this.group.add(moon);
+    const moonHalo = new THREE.Mesh(
+      new THREE.SphereGeometry(21, 18, 14),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.14, depthWrite: false })
+    );
+    moonHalo.position.copy(moon.position);
+    this.group.add(moonHalo);
     this.moonMesh = moon;
 
-    // 4 Tours de garde périmétriques avec faisceaux de projecteurs
-    for (const [tx, tz] of [[-58, -58], [58, -58], [-58, 58], [58, 58]]) {
-      const tower = new THREE.Mesh(
-        new THREE.BoxGeometry(3.2, 16, 3.2),
-        new THREE.MeshStandardMaterial({ color: 0x161d29, roughness: 0.7 })
-      );
-      tower.position.set(tx, 8, tz);
-      this.group.add(tower);
+    // Couronne de montagnes rocheuses / silhouettes de citadelle à l'horizon
+    const mountainMat = new THREE.MeshBasicMaterial({ color: 0x09101d });
+    for (let i = 0; i < 28; i++) {
+      const a = (i / 28) * Math.PI * 2;
+      const dist = 215 + (i % 3) * 18;
+      const h = 36 + ((i * 17) % 42);
+      const peak = new THREE.Mesh(new THREE.ConeGeometry(28 + (i % 4) * 8, h, 5), mountainMat);
+      peak.position.set(Math.cos(a) * dist, h * 0.42, Math.sin(a) * dist);
+      peak.rotation.y = a;
+      this.group.add(peak);
+    }
 
-      const lamp = new THREE.Mesh(
-        new THREE.SphereGeometry(0.65, 8, 8),
-        new THREE.MeshBasicMaterial({ color: 0xbae6fd })
-      );
-      lamp.position.set(tx, 16.5, tz);
-      this.group.add(lamp);
+    // 8 Miradors périmétriques géants avec faisceaux de projecteurs balayant le ciel
+    const towerCoords = [
+      [-126, -126], [126, -126], [-126, 126], [126, 126],
+      [0, -128], [0, 128], [-128, 0], [128, 0]
+    ];
+    const towerMat = new THREE.MeshStandardMaterial({ color: 0x151e2c, roughness: 0.65, metalness: 0.5 });
+    const trimCyan = new THREE.MeshBasicMaterial({ color: 0x00f0ff });
+    for (const [tx, tz] of towerCoords) {
+      const tower = new THREE.Mesh(new THREE.BoxGeometry(4.4, 24, 4.4), towerMat);
+      tower.position.set(tx, 12, tz);
+      const cab = new THREE.Mesh(new THREE.BoxGeometry(6.2, 3.4, 6.2), towerMat);
+      cab.position.set(tx, 24.5, tz);
+      const neonRim = new THREE.Mesh(new THREE.BoxGeometry(6.4, 0.25, 6.4), trimCyan);
+      neonRim.position.set(tx, 26.3, tz);
+      this.group.add(tower, cab, neonRim);
 
       const cone = new THREE.Mesh(
-        new THREE.ConeGeometry(8, 28, 12, 1, true),
-        new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.06, side: THREE.DoubleSide, depthWrite: false })
+        new THREE.ConeGeometry(12, 48, 12, 1, true),
+        new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.055, side: THREE.DoubleSide, depthWrite: false })
       );
-      cone.position.set(tx * 0.85, 8, tz * 0.85);
+      cone.position.set(tx * 0.88, 15, tz * 0.88);
       cone.lookAt(0, 0, 0);
       cone.rotateX(Math.PI / 2);
       this.group.add(cone);
@@ -264,287 +299,873 @@ export class ArenaMap {
     this.raycastMeshes.push(mesh);
   }
 
+  /**
+   * Construit une cloison avec une ouverture de porte monumentale (largeur doorW, hauteur 4.2m)
+   * et un portique néon stylisé autour du passage.
+   */
+  _addWallWithGate(axis, fixedCoord, spanMin, spanMax, gateCenter, gateW, wallH, wallMat, neonHex = 0x00f0ff) {
+    const leftLen = (gateCenter - gateW / 2) - spanMin;
+    const rightLen = spanMax - (gateCenter + gateW / 2);
+    const linteauH = wallH - 4.2;
+    const neonMat = new THREE.MeshBasicMaterial({ color: neonHex });
+
+    if (axis === 'z') {
+      // Mur aligné le long de Z à X = fixedCoord
+      if (leftLen > 0.2) {
+        this._addBox(fixedCoord, wallH / 2, spanMin + leftLen / 2, 1.0, wallH, leftLen, wallMat, { isWall: true });
+      }
+      if (rightLen > 0.2) {
+        this._addBox(fixedCoord, wallH / 2, spanMax - rightLen / 2, 1.0, wallH, rightLen, wallMat, { isWall: true });
+      }
+      if (linteauH > 0.2) {
+        this._addBox(fixedCoord, 4.2 + linteauH / 2, gateCenter, 1.0, linteauH, gateW, wallMat, { isWall: true });
+      }
+      // Arche néon stylisée encadrant le portail
+      const topBar = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.18, gateW + 0.5), neonMat);
+      topBar.position.set(fixedCoord, 4.25, gateCenter);
+      const pL = new THREE.Mesh(new THREE.BoxGeometry(1.22, 4.3, 0.22), neonMat);
+      pL.position.set(fixedCoord, 2.15, gateCenter - gateW / 2 - 0.12);
+      const pR = new THREE.Mesh(new THREE.BoxGeometry(1.22, 4.3, 0.22), neonMat);
+      pR.position.set(fixedCoord, 2.15, gateCenter + gateW / 2 + 0.12);
+      this.group.add(topBar, pL, pR);
+    } else {
+      // Mur aligné le long de X à Z = fixedCoord
+      if (leftLen > 0.2) {
+        this._addBox(spanMin + leftLen / 2, wallH / 2, fixedCoord, leftLen, wallH, 1.0, wallMat, { isWall: true });
+      }
+      if (rightLen > 0.2) {
+        this._addBox(spanMax - rightLen / 2, wallH / 2, fixedCoord, rightLen, wallH, 1.0, wallMat, { isWall: true });
+      }
+      if (linteauH > 0.2) {
+        this._addBox(gateCenter, 4.2 + linteauH / 2, fixedCoord, gateW, linteauH, 1.0, wallMat, { isWall: true });
+      }
+      const topBar = new THREE.Mesh(new THREE.BoxGeometry(gateW + 0.5, 0.18, 1.22), neonMat);
+      topBar.position.set(gateCenter, 4.25, fixedCoord);
+      const pL = new THREE.Mesh(new THREE.BoxGeometry(0.22, 4.3, 1.22), neonMat);
+      pL.position.set(gateCenter - gateW / 2 - 0.12, 2.15, fixedCoord);
+      const pR = new THREE.Mesh(new THREE.BoxGeometry(0.22, 4.3, 1.22), neonMat);
+      pR.position.set(gateCenter + gateW / 2 + 0.12, 2.15, fixedCoord);
+      this.group.add(topBar, pL, pR);
+    }
+  }
+
   _buildGeometry() {
-    const floorTex = TextureFactory.createFloorTexture(26, 26);
-    const grateTex = TextureFactory.createGrateTexture(8, 2);
-    const wallTex = TextureFactory.createWallTexture(5, 2);
-    const extWallTex = TextureFactory.createExteriorWallTexture(14, 2);
+    const floorTex = TextureFactory.createFloorTexture(56, 56);
+    const grateTex = TextureFactory.createGrateTexture(10, 3);
+    const wallTex = TextureFactory.createWallTexture(6, 2);
+    const extWallTex = TextureFactory.createExteriorWallTexture(24, 2);
     const pillarTex = TextureFactory.createWallTexture(2, 2);
     const hazardTex = TextureFactory.createHazardTexture(2, 1);
 
-    const floorMat = new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.78, metalness: 0.22 });
-    const grateMat = new THREE.MeshStandardMaterial({ map: grateTex, roughness: 0.48, metalness: 0.65 });
-    const wallMat = new THREE.MeshStandardMaterial({ map: wallTex, roughness: 0.58, metalness: 0.40 });
-    const extWallMat = new THREE.MeshStandardMaterial({ map: extWallTex, roughness: 0.65, metalness: 0.35 });
-    const pillarMat = new THREE.MeshStandardMaterial({ map: pillarTex, roughness: 0.5, metalness: 0.45 });
-    const hazardMat = new THREE.MeshStandardMaterial({ map: hazardTex, roughness: 0.58, metalness: 0.35 });
-    const darkSteelMat = new THREE.MeshStandardMaterial({ color: 0x1a2230, roughness: 0.42, metalness: 0.7 });
-    const sandbagMat = new THREE.MeshStandardMaterial({ color: 0x6b5c43, roughness: 0.92, metalness: 0.05 });
+    const floorMat = new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.74, metalness: 0.25 });
+    const grateMat = new THREE.MeshStandardMaterial({ map: grateTex, roughness: 0.45, metalness: 0.68 });
+    const wallMat = new THREE.MeshStandardMaterial({ map: wallTex, roughness: 0.55, metalness: 0.42 });
+    const extWallMat = new THREE.MeshStandardMaterial({ map: extWallTex, roughness: 0.62, metalness: 0.38 });
+    const pillarMat = new THREE.MeshStandardMaterial({ map: pillarTex, roughness: 0.48, metalness: 0.48 });
+    const hazardMat = new THREE.MeshStandardMaterial({ map: hazardTex, roughness: 0.55, metalness: 0.36 });
+    const darkSteelMat = new THREE.MeshStandardMaterial({ color: 0x1b2434, roughness: 0.38, metalness: 0.74 });
+    const sandbagMat = new THREE.MeshStandardMaterial({ color: 0x6e5f45, roughness: 0.9, metalness: 0.05 });
 
-    // Sol principal 120 x 120
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(120, 120), floorMat);
+    // Sol géant 260 x 260m
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(260, 260), floorMat);
     floor.rotation.x = -Math.PI / 2;
     floor.receiveShadow = true;
     this.group.add(floor);
     this.raycastMeshes.push(floor);
 
-    // Murs périmétriques extérieurs (enceinte à ±60)
-    const wallH = 11;
+    // Enceinte fortifiée extérieure ±130m
+    const extH = 14;
     const S = this.halfSize;
-    this._addBox(0, wallH / 2, -S - 0.5, 122, wallH, 1, extWallMat, { isWall: true, minimap: false });
-    this._addBox(0, wallH / 2, S + 0.5, 122, wallH, 1, extWallMat, { isWall: true, minimap: false });
-    this._addBox(-S - 0.5, wallH / 2, 0, 1, wallH, 122, extWallMat, { isWall: true, minimap: false });
-    this._addBox(S + 0.5, wallH / 2, 0, 1, wallH, 122, extWallMat, { isWall: true, minimap: false });
+    this._addBox(0, extH / 2, -S - 0.5, 262, extH, 1, extWallMat, { isWall: true, minimap: false });
+    this._addBox(0, extH / 2, S + 0.5, 262, extH, 1, extWallMat, { isWall: true, minimap: false });
+    this._addBox(-S - 0.5, extH / 2, 0, 1, extH, 262, extWallMat, { isWall: true, minimap: false });
+    this._addBox(S + 0.5, extH / 2, 0, 1, extH, 262, extWallMat, { isWall: true, minimap: false });
 
-    // =====================================================
-    // 1. COUR DE QUARANTAINE (Centre : -18..18 x -18..18)
-    // =====================================================
-    // Marquage Hélipad au sol
-    const heliRing = new THREE.Mesh(
-      new THREE.RingGeometry(10.5, 11.2, 48),
-      new THREE.MeshBasicMaterial({ color: 0xca8a04, transparent: true, opacity: 0.45, side: THREE.DoubleSide })
-    );
-    heliRing.rotation.x = -Math.PI / 2;
-    heliRing.position.set(0, 0.02, 0);
-    this.group.add(heliRing);
+    const W = 7.4; // hauteur des murs de secteurs
 
-    // Cloisons séparant la Cour des 4 secteurs avec ouvertures de portes (largeur 6m : -3..3)
-    // Mur Ouest (x = -18) & Mur Est (x = +18)
-    for (const sx of [-18, 18]) {
-      this._addBox(sx, 3.2, -10.5, 1.0, 6.4, 15, wallMat, { isWall: true });
-      this._addBox(sx, 3.2, 10.5, 1.0, 6.4, 15, wallMat, { isWall: true });
-      this._addBox(sx, 5.2, 0, 1.0, 2.4, 6, wallMat, { isWall: true }); // linteau porte
-    }
-    // Mur Nord (z = -18) & Mur Sud (z = +18)
-    for (const sz of [-18, 18]) {
-      this._addBox(-10.5, 3.2, sz, 15, 6.4, 1.0, wallMat, { isWall: true });
-      this._addBox(10.5, 3.2, sz, 15, 6.4, 1.0, wallMat, { isWall: true });
-      this._addBox(0, 5.2, sz, 6, 2.4, 1.0, wallMat, { isWall: true });
+    // =========================================================================
+    // 1. ESPLANADE DU COMMANDEMENT (Centre : -28..28 x -28..28, 56 x 56m)
+    // =========================================================================
+    // Double anneau lumineux d'héliport + lignes axiales cyber-tactiques au sol
+    for (const [rIn, rOut, col] of [[15.5, 16.3, 0xf59e0b], [7.2, 7.6, 0x00f0ff]]) {
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(rIn, rOut, 56),
+        new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.45, side: THREE.DoubleSide })
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.set(0, 0.02, -2);
+      this.group.add(ring);
     }
 
-    // Panneaux indicateurs de secteurs dans la Cour
-    this._buildSectorSign(-17.4, 4.4, 0, Math.PI / 2, 'CENTRALE ÉLECTRIQUE', 'PORTE OUEST — 750 PTS', '#ff9d00');
-    this._buildSectorSign(17.4, 4.4, 0, -Math.PI / 2, 'LABO ÉLÉMENT 115', 'PORTE EST — 750 PTS', '#22ff88');
-    this._buildSectorSign(0, 4.4, -17.4, 0, 'HANGAR BLINDÉ', 'PORTE NORD — 1000 PTS', '#38bdf8');
-    this._buildSectorSign(0, 4.4, 17.4, Math.PI, 'RÉACTEUR / PACK-A-PUNCH', 'PORTE SUD — 1250 PTS', '#c084fc');
+    // Murs de la Cour centrale avec 4 Portails Monumentaux (largeur 8m : -4..4)
+    this._addWallWithGate('z', -28, -28, 28, 0, 8, W, wallMat, 0xff9d00);
+    this._addWallWithGate('z', 28, -28, 28, 0, 8, W, wallMat, 0x22ff88);
+    this._addWallWithGate('x', -28, -28, 28, 0, 8, W, wallMat, 0x38bdf8);
+    this._addWallWithGate('x', 28, -28, 28, 0, 8, W, wallMat, 0xd946ef);
 
-    // Station d'Armurerie centrale (0,0,0) avec auvent de poste de commandement
-    const armoryPed = this._addBox(0, 0.85, 0, 1.6, 1.7, 1.6, pillarMat, { isWall: true, minimapColor: '#00f0ff' });
+    this._buildSectorSign(-27.3, 5.3, 0, Math.PI / 2, 'CENTRALE TESLA', 'PORTE OUEST — 750 PTS', '#ff9d00');
+    this._buildSectorSign(27.3, 5.3, 0, -Math.PI / 2, 'LABO CRYO-115', 'PORTE EST — 750 PTS', '#22ff88');
+    this._buildSectorSign(0, 5.3, -27.3, 0, 'GARE & HANGAR BLINDÉ', 'PORTE NORD — 1000 PTS', '#38bdf8');
+    this._buildSectorSign(0, 5.3, 27.3, Math.PI, 'CATHÉDRALE RÉACTEUR', 'PORTE SUD — 1250 PTS', '#d946ef');
+
+    // Pavillon de Commandement Central & Armurerie (0, 0, -2)
+    const armoryPed = this._addBox(0, 0.85, -2, 1.8, 1.7, 1.8, pillarMat, { isWall: true, minimapColor: '#00f0ff' });
     armoryPed.mesh.userData.isArmory = true;
     this.armoryRing = new THREE.Mesh(
-      new THREE.RingGeometry(2.6, 3.0, 48),
-      new THREE.MeshBasicMaterial({ color: 0x00f0ff, transparent: true, opacity: 0.72, side: THREE.DoubleSide })
+      new THREE.RingGeometry(2.8, 3.3, 48),
+      new THREE.MeshBasicMaterial({ color: 0x00f0ff, transparent: true, opacity: 0.75, side: THREE.DoubleSide })
     );
     this.armoryRing.rotation.x = -Math.PI / 2;
-    this.armoryRing.position.set(0, 0.04, 0);
+    this.armoryRing.position.set(0, 0.04, -2);
     this.group.add(this.armoryRing);
 
     this.armoryCrystal = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.52, 0),
-      new THREE.MeshStandardMaterial({ color: 0x00f0ff, emissive: 0x00aacc, emissiveIntensity: 1.5, roughness: 0.2 })
+      new THREE.OctahedronGeometry(0.56, 0),
+      new THREE.MeshStandardMaterial({ color: 0x00f0ff, emissive: 0x00c4e0, emissiveIntensity: 1.7, roughness: 0.18 })
     );
-    this.armoryCrystal.position.set(0, 2.5, 0);
+    this.armoryCrystal.position.set(0, 2.6, -2);
     this.group.add(this.armoryCrystal);
 
-    // 4 piliers d'auvent autour du centre + toit ajouré
-    for (const [px, pz] of [[-4.5, -4.5], [4.5, -4.5], [-4.5, 4.5], [4.5, 4.5]]) {
-      this._addBox(px, 2.3, pz, 0.7, 4.6, 0.7, darkSteelMat, { isWall: true });
+    for (const [px, pz] of [[-5.5, -7.5], [5.5, -7.5], [-5.5, 3.5], [5.5, 3.5]]) {
+      this._addBox(px, 2.6, pz, 0.75, 5.2, 0.75, darkSteelMat, { isWall: true });
     }
-    this._addBox(0, 4.75, 0, 10.5, 0.35, 10.5, darkSteelMat, { isWall: false, minimap: false });
+    this._addBox(0, 5.4, -2, 13.0, 0.4, 13.0, darkSteelMat, { isWall: false, minimap: false });
 
-    // Épave de Jeep militaire 3D (Cour Sud-Ouest) + Sacs de sable + Caisses
-    this._buildMilitaryJeep(-8.5, 0, 9.5, 0.35, darkSteelMat);
-    this._buildSandbagCover(8.5, 0, -9.5, 4.2, 0, sandbagMat);
-    this._buildSandbagCover(-8.5, 0, -9.5, 4.2, Math.PI / 2, sandbagMat);
-    this._addBox(9.5, 0.65, 9.0, 2.0, 1.3, 2.0, hazardMat, { isWall: false, minimapColor: '#b45309' });
+    // POSTE RADIO TACTIQUE PRINCIPAL (Recrutement PNJ & Carlos Gambinos !)
+    this._buildRadioPost('radio_main', 'Poste Radio QG', -12.5, 0, -2.5, 0.25, darkSteelMat, sandbagMat);
 
-    // 4 Bunkers d'apparition Zombie aux coins de la Cour (avec barricades vers l'intérieur)
-    // Chaque bunker occupe un petit coin isolé (3.4 x 3.4m) pour un spawn 100% propre
-    this._buildCornerSpawnBunker('bar_c_nw', 'courtyard', -17.5, -17.5, 1, 0, wallMat, hazardMat);
-    this._buildCornerSpawnBunker('bar_c_ne', 'courtyard', 17.5, -17.5, -1, 0, wallMat, hazardMat);
-    this._buildCornerSpawnBunker('bar_c_sw', 'courtyard', -17.5, 17.5, 1, 0, wallMat, hazardMat);
-    this._buildCornerSpawnBunker('bar_c_se', 'courtyard', 17.5, 17.5, -1, 0, wallMat, hazardMat);
+    // Épave d'Hélicoptère Militaire Blackhawk 3D en flammes dans la Cour Sud-Est
+    this._buildCrashedHelicopter(13.5, 0, 12.5, -0.52, darkSteelMat);
 
-    // =====================================================
-    // 2. SECTEUR OUEST : CENTRALE ÉLECTRIQUE (x: -55..-18, z: -22..22)
-    // =====================================================
-    // Cloisons externes de la Centrale (z = ±22, avec ouverture couloir coin à x = -38..-30)
-    for (const sz of [-22, 22]) {
-      this._addBox(-24, 3.2, sz, 12, 6.4, 1.0, wallMat, { isWall: true });
-      this._addBox(-48, 3.2, sz, 18, 6.4, 1.0, wallMat, { isWall: true });
-      this._addBox(-34, 5.2, sz, 8, 2.4, 1.0, wallMat, { isWall: true });
+    // Couvertures tactiques & lampadaires de l'Esplanade
+    this._buildSandbagCover(-14, 0, 13, 5.2, 0.4, sandbagMat);
+    this._buildSandbagCover(14, 0, -14, 5.2, 0, sandbagMat);
+    this._buildStreetLamp(-18, 0, -12, 0x38bdf8);
+    this._buildStreetLamp(18, 0, -12, 0x38bdf8);
+    this._buildStreetLamp(-18, 0, 16, 0xff9d00);
+
+    // 4 Bunkers d'apparition aux coins de l'Esplanade
+    this._buildCornerSpawnBunker('bar_c_nw', 'courtyard', -27.5, -27.5, 1, 0, wallMat, hazardMat);
+    this._buildCornerSpawnBunker('bar_c_ne', 'courtyard', 27.5, -27.5, -1, 0, wallMat, hazardMat);
+    this._buildCornerSpawnBunker('bar_c_sw', 'courtyard', -27.5, 27.5, 1, 0, wallMat, hazardMat);
+    this._buildCornerSpawnBunker('bar_c_se', 'courtyard', 27.5, 27.5, -1, 0, wallMat, hazardMat);
+
+    // =========================================================================
+    // 2. SECTEUR OUEST : CENTRALE TESLA (x: -82..-28, z: -34..34)
+    // =========================================================================
+    // Raccordement étanche Cour (-28..28) -> Centrale (-34..34) en x = -28
+    this._addBox(-28, W / 2, -31, 1.0, W, 6, wallMat, { isWall: true });
+    this._addBox(-28, W / 2, 31, 1.0, W, 6, wallMat, { isWall: true });
+
+    // Cloisons Nord/Sud de la Centrale (z = ±34) avec portes vers les Grands Boulevards NO/SO (x = -58)
+    for (const sz of [-34, 34]) {
+      this._addBox(-34, W / 2, sz, 12, W, 1.0, wallMat, { isWall: true }); // -40..-28
+      this._addWallWithGate('x', sz, -82, -40, -58, 8, W, wallMat, 0x38bdf8);
     }
-    // Mur du fond Ouest à x = -55 avec fenêtre barricade au centre (z = 0)
-    this._addBox(-55, 3.2, -12, 1.0, 6.4, 20, wallMat, { isWall: true });
-    this._addBox(-55, 3.2, 12, 1.0, 6.4, 20, wallMat, { isWall: true });
-    this._buildWallBarricade('bar_west', 'west', -55, 0, 'z', 1, 0, -58, -52.5, wallMat, hazardMat);
+    // Mur Ouest de la Centrale (x = -82) avec portail vers les Mines Géothermiques 115
+    this._addWallWithGate('z', -82, -34, 34, 0, 8, W, wallMat, 0x10b981);
+    this._buildSectorSign(-81.3, 5.3, 0, Math.PI / 2, 'MINES ÉLÉMENT 115', 'ACCÈS EXCAVATION — 1250 PTS', '#10b981');
 
-    // 3 Turbines / Générateurs détaillés
-    for (const gz of [-12, 0, 12]) {
-      this._buildGenerator(-34, 0, gz, darkSteelMat, hazardMat);
+    // 4 Bobines Tesla Géantes + arcs énergétiques + 3 Générateurs
+    for (const [tx, tz] of [[-44, -18], [-44, 18], [-68, -18], [-68, 18]]) {
+      this._buildTeslaCoil(tx, 0, tz, darkSteelMat);
     }
-    // Passerelle surélevée de la Centrale (y = 3.2) avec 2 rampes
-    this._addBox(-43, 2.95, 0, 4.5, 0.5, 22, grateMat, { isWall: false, minimapColor: '#3b526b' });
-    this._addRamp('z', -17, -11, -43, 4.5, 0, 3.2, hazardMat);
-    this._addRamp('z', 17, 11, -43, 4.5, 0, 3.2, hazardMat);
-
-    // Interrupteur de Courant sur console à (-48, 0, 0)
-    this._buildPowerSwitch(-50.5, 0, 0, darkSteelMat);
-
-    // =====================================================
-    // 3. SECTEUR EST : LABO ÉLÉMENT 115 (x: 18..55, z: -22..22)
-    // =====================================================
-    for (const sz of [-22, 22]) {
-      this._addBox(24, 3.2, sz, 12, 6.4, 1.0, wallMat, { isWall: true });
-      this._addBox(48, 3.2, sz, 18, 6.4, 1.0, wallMat, { isWall: true });
-      this._addBox(34, 5.2, sz, 8, 2.4, 1.0, wallMat, { isWall: true });
+    for (const gz of [-14, 14]) {
+      this._buildGenerator(-56, 0, gz, darkSteelMat, hazardMat);
     }
-    // Mur du fond Est à x = +55 avec fenêtre barricade au centre (z = 0)
-    this._addBox(55, 3.2, -12, 1.0, 6.4, 20, wallMat, { isWall: true });
-    this._addBox(55, 3.2, 12, 1.0, 6.4, 20, wallMat, { isWall: true });
-    this._buildWallBarricade('bar_east', 'east', 55, 0, 'z', -1, 0, 58, 52.5, wallMat, hazardMat);
+    // Passerelle haute de la Centrale (y = 3.6)
+    this._addBox(-60, 3.35, 0, 5.2, 0.5, 30, grateMat, { isWall: false, minimapColor: '#3b526b' });
+    this._addRamp('z', -23, -15, -60, 5.2, 0, 3.6, hazardMat);
+    this._addRamp('z', 23, 15, -60, 5.2, 0, 3.6, hazardMat);
 
-    // 4 Cuves Élément 115 luminescentes
-    for (const [vx, vz] of [[28, -11], [28, 11], [44, 11], [36, 0]]) {
+    // Interrupteur de Courant Principal à (-75, 0, -14)
+    this._buildPowerSwitch(-78.5, 0, -14, darkSteelMat);
+
+    // =========================================================================
+    // 3. EXTRÊME-OUEST : EXCAVATION & MINES ÉLÉMENT 115 (x: -126..-82, z: -48..48)
+    // =========================================================================
+    this._addBox(-82, W / 2, -41, 1.0, W, 14, wallMat, { isWall: true });
+    this._addBox(-82, W / 2, 41, 1.0, W, 14, wallMat, { isWall: true });
+    this._addBox(-104, W / 2, -48, 44, W, 1.0, extWallMat, { isWall: true });
+    this._addBox(-104, W / 2, 48, 44, W, 1.0, extWallMat, { isWall: true });
+    // Mur du fond x = -126 avec 2 fenêtres barricades
+    this._addBox(-126, W / 2, -35, 1.0, W, 26, extWallMat, { isWall: true });
+    this._addBox(-126, W / 2, 0, 1.0, W, 36, extWallMat, { isWall: true });
+    this._addBox(-126, W / 2, 35, 1.0, W, 26, extWallMat, { isWall: true });
+    this._buildWallBarricade('bar_fw_n', 'far_west', -126, -20, 'z', 1, 0, -129, -123, extWallMat, hazardMat);
+    this._buildWallBarricade('bar_fw_s', 'far_west', -126, 20, 'z', 1, 0, -129, -123, extWallMat, hazardMat);
+
+    // Formations cristallines géantes Élément 115 & plateforme de minage
+    for (const [cx, cz, s, col] of [
+      [-96, -26, 1.35, 0x10b981], [-112, -30, 1.6, 0x00f0ff],
+      [-96, 26, 1.35, 0x00f0ff], [-112, 30, 1.65, 0x10b981],
+      [-105, 0, 1.9, 0x34d399]
+    ]) {
+      this._buildCrystalCluster(cx, 0, cz, s, col);
+    }
+    this._addBox(-117, 3.15, 0, 6.0, 0.5, 28, grateMat, { isWall: false, minimapColor: '#0f766e' });
+    this._addRamp('z', -22, -14, -117, 6.0, 0, 3.4, hazardMat);
+    this._addRamp('z', 22, 14, -117, 6.0, 0, 3.4, hazardMat);
+
+    // =========================================================================
+    // 4. SECTEUR EST : LABORATOIRE CRYO-GÉNÉTIQUE 115 (x: 28..82, z: -34..34)
+    // =========================================================================
+    this._addBox(28, W / 2, -31, 1.0, W, 6, wallMat, { isWall: true });
+    this._addBox(28, W / 2, 31, 1.0, W, 6, wallMat, { isWall: true });
+
+    for (const sz of [-34, 34]) {
+      this._addBox(34, W / 2, sz, 12, W, 1.0, wallMat, { isWall: true });
+      this._addWallWithGate('x', sz, 40, 82, 58, 8, W, wallMat, 0x22ff88);
+    }
+    this._addWallWithGate('z', 82, -34, 34, 0, 8, W, wallMat, 0x38bdf8);
+    this._buildSectorSign(81.3, 5.3, 0, -Math.PI / 2, 'OBSERVATOIRE RADAR', 'TERRASSE EST — 1250 PTS', '#38bdf8');
+
+    // 6 Cuves Cryo-Bio + arches de décontamination + Mezzanine + Boîte Mystère
+    for (const [vx, vz] of [[42, -16], [42, 16], [56, -16], [56, 16], [70, 14], [49, 0]]) {
       this._buildBioTank(vx, 0, vz, darkSteelMat);
     }
-    // Passerelle Labo (y = 3.2)
-    this._addBox(49, 2.95, 10, 4.5, 0.5, 14, grateMat, { isWall: false, minimapColor: '#3b526b' });
-    this._addRamp('z', -3, 3, 49, 4.5, 0, 3.2, hazardMat);
+    this._addBox(73, 3.15, 12, 5.5, 0.5, 22, grateMat, { isWall: false, minimapColor: '#3b526b' });
+    this._addRamp('z', -7, 1, 73, 5.5, 0, 3.4, hazardMat);
+    this._buildMysteryBox(62, 0, -22);
 
-    // Boîte Mystère 3D à (42, 0, -11)
-    this._buildMysteryBox(42, 0, -11);
+    // =========================================================================
+    // 5. EXTRÊME-EST : OBSERVATOIRE RADAR & ASTROPORT (x: 82..126, z: -48..48)
+    // =========================================================================
+    this._addBox(82, W / 2, -41, 1.0, W, 14, wallMat, { isWall: true });
+    this._addBox(82, W / 2, 41, 1.0, W, 14, wallMat, { isWall: true });
+    this._addBox(104, W / 2, -48, 44, W, 1.0, extWallMat, { isWall: true });
+    this._addBox(104, W / 2, 48, 44, W, 1.0, extWallMat, { isWall: true });
+    this._addBox(126, W / 2, -35, 1.0, W, 26, extWallMat, { isWall: true });
+    this._addBox(126, W / 2, 0, 1.0, W, 36, extWallMat, { isWall: true });
+    this._addBox(126, W / 2, 35, 1.0, W, 26, extWallMat, { isWall: true });
+    this._buildWallBarricade('bar_fe_n', 'far_east', 126, -20, 'z', -1, 0, 129, 123, extWallMat, hazardMat);
+    this._buildWallBarricade('bar_fe_s', 'far_east', 126, 20, 'z', -1, 0, 129, 123, extWallMat, hazardMat);
 
-    // =====================================================
-    // 4. SECTEUR NORD : HANGAR BLINDÉ (x: -26..26, z: -55..-18)
-    // =====================================================
-    for (const sx of [-26, 26]) {
-      this._addBox(sx, 3.2, -24, 1.0, 6.4, 12, wallMat, { isWall: true });
-      this._addBox(sx, 3.2, -48, 1.0, 6.4, 16, wallMat, { isWall: true });
-      this._addBox(sx, 5.2, -35, 1.0, 2.4, 10, wallMat, { isWall: true });
+    // Grande Parabole Radar Satellite Rotative 3D + Terrasse Sniper + Poste Radio Est
+    this._buildGiantRadarTower(108, 0, 0, darkSteelMat);
+    this._addBox(118, 3.55, -18, 6.5, 0.5, 22, grateMat, { isWall: false, minimapColor: '#0284c7' });
+    this._addRamp('z', 1, -7, 118, 6.5, 0, 3.8, hazardMat);
+    this._buildRadioPost('radio_east', 'Relais Radio Est', 95, 0, 30, -0.5, darkSteelMat, sandbagMat);
+
+    // =========================================================================
+    // 6. SECTEUR NORD : GARE FERROVIAIRE & HANGAR BLINDÉ (x: -40..40, z: -86..-28)
+    // =========================================================================
+    this._addBox(-34, W / 2, -28, 12, W, 1.0, wallMat, { isWall: true });
+    this._addBox(34, W / 2, -28, 12, W, 1.0, wallMat, { isWall: true });
+
+    // Cloisons Ouest/Est du Hangar (x = ±40) ouvertes sur les Grands Boulevards NO/NE (z = -60)
+    this._addWallWithGate('z', -40, -86, -28, -60, 8, W, wallMat, 0x38bdf8);
+    this._addWallWithGate('z', 40, -86, -28, -60, 8, W, wallMat, 0x38bdf8);
+
+    // Mur Nord du Hangar (z = -86) avec portail vers le Bastion d'Artillerie Nord
+    this._addWallWithGate('x', -86, -40, 40, 0, 8, W, wallMat, 0xf59e0b);
+    this._buildSectorSign(0, 5.3, -85.3, 0, 'BASTION D\'ARTILLERIE', ' CITADELLE NORD — 1250 PTS', '#f59e0b');
+
+    // Train Blindé sur rails + Véhicule Blindé 6x6 APC + Conteneurs + Passerelle
+    this._buildArmoredTrain(0, 0, -68, darkSteelMat, hazardMat);
+    this._buildArmoredAPC(-22, 0, -45, 0.28, darkSteelMat);
+    this._buildContainer(22, 0, -45, 4.2, 3.6, 10.5, 0x1e3a5f);
+    this._addBox(0, 3.45, -50, 30, 0.5, 4.8, grateMat, { isWall: false, minimapColor: '#3b526b' });
+    this._addRamp('x', -23, -15, -50, 4.8, 0, 3.7, hazardMat);
+    this._addRamp('x', 23, 15, -50, 4.8, 0, 3.7, hazardMat);
+
+    // =========================================================================
+    // 7. EXTRÊME-NORD : BASTION D'ARTILLERIE (x: -72..72, z: -126..-86)
+    // =========================================================================
+    this._addBox(-56, W / 2, -86, 32, W, 1.0, wallMat, { isWall: true });
+    this._addBox(56, W / 2, -86, 32, W, 1.0, wallMat, { isWall: true });
+    this._addBox(-72, W / 2, -106, 1.0, W, 40, extWallMat, { isWall: true });
+    this._addBox(72, W / 2, -106, 1.0, W, 40, extWallMat, { isWall: true });
+    this._addBox(-48, W / 2, -126, 48, W, 1.0, extWallMat, { isWall: true });
+    this._addBox(0, W / 2, -126, 40, W, 1.0, extWallMat, { isWall: true });
+    this._addBox(48, W / 2, -126, 48, W, 1.0, extWallMat, { isWall: true });
+    this._buildWallBarricade('bar_fn_w', 'far_north', -22, -126, 'x', 0, 1, -129, -123, extWallMat, hazardMat);
+    this._buildWallBarricade('bar_fn_e', 'far_north', 22, -126, 'x', 0, 1, -129, -123, extWallMat, hazardMat);
+
+    // 2 Canons d'Artillerie Lourde 3D + Hérissons Tchèques + Chemin de ronde
+    this._buildArtilleryCannon(-34, 0, -108, -0.25, darkSteelMat);
+    this._buildArtilleryCannon(34, 0, -108, 0.25, darkSteelMat);
+    for (const hx of [-14, 0, 14]) {
+      this._buildCzechHedgehog(hx, 0, -104, darkSteelMat);
     }
-    // Mur Nord à z = -55 avec barricade centrale
-    this._addBox(-14, 3.2, -55, 24, 6.4, 1.0, wallMat, { isWall: true });
-    this._addBox(14, 3.2, -55, 24, 6.4, 1.0, wallMat, { isWall: true });
-    this._buildWallBarricade('bar_north', 'north', 0, -55, 'x', 0, 1, -58, -52.5, wallMat, hazardMat);
+    this._addBox(0, 3.05, -118, 40, 0.5, 5.2, grateMat, { isWall: false, minimapColor: '#78350f' });
+    this._addRamp('x', -28, -20, -118, 5.2, 0, 3.3, hazardMat);
+    this._addRamp('x', 28, 20, -118, 5.2, 0, 3.3, hazardMat);
 
-    // Conteneurs maritimes militaires + Camion blindé 3D
-    this._buildContainer(-14, 0, -34, 4.0, 3.4, 9.5, 0x1e3a5f);
-    this._buildContainer(14, 0, -34, 4.0, 3.4, 9.5, 0x3f4d36);
-    this._buildMilitaryTruck(0, 0, -45, darkSteelMat);
+    // =========================================================================
+    // 8. SECTEUR SUD : CATHÉDRALE DU RÉACTEUR & PACK-A-PUNCH (x: -40..40, z: 28..86)
+    // =========================================================================
+    this._addBox(-34, W / 2, 28, 12, W, 1.0, wallMat, { isWall: true });
+    this._addBox(34, W / 2, 28, 12, W, 1.0, wallMat, { isWall: true });
 
-    // Passerelle panoramique du Hangar (y = 3.5)
-    this._addBox(0, 3.25, -34, 24, 0.5, 4.2, grateMat, { isWall: false, minimapColor: '#3b526b' });
-    this._addRamp('x', -18, -12, -34, 4.2, 0, 3.5, hazardMat);
-    this._addRamp('x', 18, 12, -34, 4.2, 0, 3.5, hazardMat);
+    this._addWallWithGate('z', -40, 28, 86, 60, 8, W, wallMat, 0xd946ef);
+    this._addWallWithGate('z', 40, 28, 86, 60, 8, W, wallMat, 0xd946ef);
+    this._addWallWithGate('x', 86, -40, 40, 0, 8, W, wallMat, 0x2dd4bf);
+    this._buildSectorSign(0, 5.3, 85.3, Math.PI, 'BASSIN BIO-OMEGA', 'DOCKS SUD — 1250 PTS', '#2dd4bf');
 
-    // =====================================================
-    // 5. SECTEUR SUD : RÉACTEUR & PACK-A-PUNCH (x: -26..26, z: 18..55)
-    // =====================================================
-    for (const sx of [-26, 26]) {
-      this._addBox(sx, 3.2, 24, 1.0, 6.4, 12, wallMat, { isWall: true });
-      this._addBox(sx, 3.2, 48, 1.0, 6.4, 16, wallMat, { isWall: true });
-      this._addBox(sx, 5.2, 35, 1.0, 2.4, 10, wallMat, { isWall: true });
+    // Colonne de Fusion Plasma Géante au centre (0, 0, 52) + Piliers néon
+    this._buildFusionReactorSpire(0, 0, 50, darkSteelMat);
+    for (const [px, pz] of [[-18, 42], [18, 42], [-20, 66], [20, 66]]) {
+      this._buildNeonPillar(px, 0, pz, pillarMat, 0xd946ef);
     }
-    // Mur Sud à z = +55 avec barricade centrale
-    this._addBox(-14, 3.2, 55, 24, 6.4, 1.0, wallMat, { isWall: true });
-    this._addBox(14, 3.2, 55, 24, 6.4, 1.0, wallMat, { isWall: true });
-    this._buildWallBarricade('bar_south', 'south', 0, 55, 'x', 0, -1, 58, 52.5, wallMat, hazardMat);
 
-    // Piliers octogonaux d'arène pour le kiting
-    for (const [px, pz] of [[-12, 29], [12, 29], [-14, 44], [14, 44]]) {
-      this._addBox(px, 3.0, pz, 2.6, 6.0, 2.6, pillarMat, { isWall: true });
-    }
-    // Plateforme surélevée Pack-a-Punch (y = 2.0) + 2 rampes
-    this._addBox(0, 1.0, 44, 12, 2.0, 10, darkSteelMat, { isWall: false, minimapColor: '#4c1d95' });
-    this._addRamp('x', -11, -6, 44, 4.5, 0, 2.0, hazardMat);
-    this._addRamp('x', 11, 6, 44, 4.5, 0, 2.0, hazardMat);
+    // Autel surélevé Pack-a-Punch (y = 2.2)
+    this._addBox(0, 1.1, 73, 15, 2.2, 11, darkSteelMat, { isWall: false, minimapColor: '#581c87' });
+    this._addRamp('x', -14.5, -7.5, 73, 5.0, 0, 2.2, hazardMat);
+    this._addRamp('x', 14.5, 7.5, 73, 5.0, 0, 2.2, hazardMat);
+    this._buildPackAPunch(0, 2.2, 75.5);
 
-    this._buildPackAPunch(0, 2.0, 45.5);
+    // =========================================================================
+    // 9. EXTRÊME-SUD : BASSIN BIO-OMEGA (x: -72..72, z: 86..126)
+    // =========================================================================
+    this._addBox(-56, W / 2, 86, 32, W, 1.0, wallMat, { isWall: true });
+    this._addBox(56, W / 2, 86, 32, W, 1.0, wallMat, { isWall: true });
+    this._addBox(-72, W / 2, 106, 1.0, W, 40, extWallMat, { isWall: true });
+    this._addBox(72, W / 2, 106, 1.0, W, 40, extWallMat, { isWall: true });
+    this._addBox(-48, W / 2, 126, 48, W, 1.0, extWallMat, { isWall: true });
+    this._addBox(0, W / 2, 126, 40, W, 1.0, extWallMat, { isWall: true });
+    this._addBox(48, W / 2, 126, 48, W, 1.0, extWallMat, { isWall: true });
+    this._buildWallBarricade('bar_fs_w', 'far_south', -22, 126, 'x', 0, -1, 129, 123, extWallMat, hazardMat);
+    this._buildWallBarricade('bar_fs_e', 'far_south', 22, 126, 'x', 0, -1, 129, 123, extWallMat, hazardMat);
 
-    // =====================================================
-    // 6. COURSIVES D'ANGLE (Boucle complète entre secteurs)
-    // =====================================================
-    // Angle NO: relie West (z=-22, x=-34) <-> North (x=-26, z=-35)
-    this._buildCornerCorridor(-34, -35, -1, -1, wallMat);
-    // Angle NE: relie East (z=-22, x=+34) <-> North (x=+26, z=-35)
-    this._buildCornerCorridor(34, -35, 1, -1, wallMat);
-    // Angle SO: relie West (z=+22, x=-34) <-> South (x=-26, z=+35)
-    this._buildCornerCorridor(-34, 35, -1, 1, wallMat);
-    // Angle SE: relie East (z=+22, x=+34) <-> South (x=+26, z=+35)
-    this._buildCornerCorridor(34, 35, 1, 1, wallMat);
+    // Bassins luminescents de refroidissement + Poste Radio Sud
+    this._buildCoolantPool(-36, 106, 26, 14, 0x14b8a6);
+    this._buildCoolantPool(36, 106, 26, 14, 0x14b8a6);
+    this._buildRadioPost('radio_south', 'Relais Radio Omega', 0, 0, 114, Math.PI, darkSteelMat, sandbagMat);
 
-    // =====================================================
-    // 7. PORTES DÉBLOCABLES (4 principales + 4 d'angle)
-    // =====================================================
-    this._buildDoor('door_west', 'Porte Centrale Électrique', 750, -18, 0, 0.8, 3.9, 6.0, ['courtyard', 'west']);
-    this._buildDoor('door_east', 'Porte Labo Élément 115', 750, 18, 0, 0.8, 3.9, 6.0, ['courtyard', 'east']);
-    this._buildDoor('door_north', 'Porte Hangar Blindé', 1000, 0, -18, 6.0, 3.9, 0.8, ['courtyard', 'north']);
-    this._buildDoor('door_south', 'Porte Chambre Réacteur', 1250, 0, 18, 6.0, 3.9, 0.8, ['courtyard', 'south']);
+    // =========================================================================
+    // 10. QUATRE GRANDS BOULEVARDS D'ANGLE (x: ±40..±82, z: ±34..±86)
+    // =========================================================================
+    this._buildGrandBoulevard(-1, -1, wallMat, pillarMat, sandbagMat); // NO
+    this._buildGrandBoulevard(1, -1, wallMat, pillarMat, sandbagMat);  // NE
+    this._buildGrandBoulevard(-1, 1, wallMat, pillarMat, sandbagMat);  // SO
+    this._buildGrandBoulevard(1, 1, wallMat, pillarMat, sandbagMat);   // SE
 
-    this._buildDoor('door_nw', 'Sas Nord-Ouest', 750, -34, -22, 8.0, 3.9, 0.8, ['west', 'north']);
-    this._buildDoor('door_ne', 'Sas Nord-Est', 750, 34, -22, 8.0, 3.9, 0.8, ['east', 'north']);
-    this._buildDoor('door_sw', 'Sas Sud-Ouest', 750, -34, 22, 8.0, 3.9, 0.8, ['west', 'south']);
-    this._buildDoor('door_se', 'Sas Sud-Est', 750, 34, 22, 8.0, 3.9, 0.8, ['east', 'south']);
+    // =========================================================================
+    // 11. PORTES DÉBLOCABLES (12 portes reliant tout le complexe géant)
+    // =========================================================================
+    this._buildDoor('door_west', 'Porte Centrale Tesla', 750, -28, 0, 0.9, 4.2, 8.0, ['courtyard', 'west']);
+    this._buildDoor('door_east', 'Porte Labo Cryo-115', 750, 28, 0, 0.9, 4.2, 8.0, ['courtyard', 'east']);
+    this._buildDoor('door_north', 'Porte Gare & Hangar', 1000, 0, -28, 8.0, 4.2, 0.9, ['courtyard', 'north']);
+    this._buildDoor('door_south', 'Porte Cathédrale Réacteur', 1250, 0, 28, 8.0, 4.2, 0.9, ['courtyard', 'south']);
 
-    // =====================================================
-    // 8. DISTRIBUTEURS D'ATOUTS (PERK-A-COLA) & ACHATS MURAUX
-    // =====================================================
-    this._buildPerkMachine('quick_revive', new THREE.Vector3(-11.5, 0, -15.5), 0);
-    this._buildPerkMachine('juggernog', new THREE.Vector3(-25.0, 0, -17.5), 0);
-    this._buildPerkMachine('speed_cola', new THREE.Vector3(24.0, 0, 17.5), Math.PI);
-    this._buildPerkMachine('double_tap', new THREE.Vector3(-21.5, 0, -48.0), Math.PI / 2);
-    this._buildPerkMachine('stamin_up', new THREE.Vector3(21.5, 0, 48.0), -Math.PI / 2);
+    this._buildDoor('door_nw', 'Boulevard Nord-Ouest', 850, -58, -34, 8.0, 4.2, 0.9, ['west', 'north']);
+    this._buildDoor('door_ne', 'Boulevard Nord-Est', 850, 58, -34, 8.0, 4.2, 0.9, ['east', 'north']);
+    this._buildDoor('door_sw', 'Boulevard Sud-Ouest', 850, -58, 34, 8.0, 4.2, 0.9, ['west', 'south']);
+    this._buildDoor('door_se', 'Boulevard Sud-Est', 850, 58, 34, 8.0, 4.2, 0.9, ['east', 'south']);
 
-    this._buildWallBuy('smg', new THREE.Vector3(-17.3, 1.8, 7.5), Math.PI / 2);
-    this._buildWallBuy('shotgun', new THREE.Vector3(17.3, 1.8, -7.5), -Math.PI / 2);
-    this._buildWallBuy('ar', new THREE.Vector3(-34.0, 1.8, 21.3), Math.PI);
-    this._buildWallBuy('railgun', new THREE.Vector3(0.0, 1.8, -54.3), 0);
+    this._buildDoor('door_far_west', 'Sas Mines Élément 115', 1250, -82, 0, 0.9, 4.2, 8.0, ['west', 'far_west']);
+    this._buildDoor('door_far_east', 'Sas Observatoire Radar', 1250, 82, 0, 0.9, 4.2, 8.0, ['east', 'far_east']);
+    this._buildDoor('door_far_north', 'Sas Bastion d\'Artillerie', 1250, 0, -86, 8.0, 4.2, 0.9, ['north', 'far_north']);
+    this._buildDoor('door_far_south', 'Sas Bassin Bio-Omega', 1250, 0, 86, 8.0, 4.2, 0.9, ['south', 'far_south']);
 
-    // =====================================================
-    // 9. TONNEAUX EXPLOSIFS
-    // =====================================================
+    // =========================================================================
+    // 12. DISTRIBUTEURS D'ATOUTS (PERK-A-COLA) & RÂTELIERS D'ARMES 3D MURAUX
+    // =========================================================================
+    this._buildPerkMachine('quick_revive', new THREE.Vector3(-18.0, 0, -25.0), 0);
+    this._buildPerkMachine('juggernog', new THREE.Vector3(-42.0, 0, -31.0), 0);
+    this._buildPerkMachine('speed_cola', new THREE.Vector3(42.0, 0, 31.0), Math.PI);
+    this._buildPerkMachine('double_tap', new THREE.Vector3(-34.0, 0, -80.0), Math.PI / 2);
+    this._buildPerkMachine('stamin_up', new THREE.Vector3(34.0, 0, 80.0), -Math.PI / 2);
+
+    this._buildWallBuy('smg', new THREE.Vector3(-27.3, 1.8, 12.0), Math.PI / 2);
+    this._buildWallBuy('shotgun', new THREE.Vector3(27.3, 1.8, -12.0), -Math.PI / 2);
+    this._buildWallBuy('ar', new THREE.Vector3(-46.0, 1.8, 33.3), Math.PI);
+    this._buildWallBuy('railgun', new THREE.Vector3(125.2, 1.8, -32.0), -Math.PI / 2);
+    this._buildWallBuy('lmg', new THREE.Vector3(-125.2, 1.8, 0.0), Math.PI / 2, 2750);
+
+    // =========================================================================
+    // 13. TONNEAUX EXPLOSIFS RÉPARTIS SUR LES 9 SECTEURS
+    // =========================================================================
     this._buildBarrels();
   }
 
-  _buildCornerCorridor(cx, cz, signX, signZ, wallMat) {
-    // Murs extérieurs des sas d'angle
-    const outerX = cx + signX * 7.5;
-    const outerZ = cz + signZ * 7.5;
-    this._addBox(outerX, 3.2, cz - signZ * 3, 1.0, 6.4, 24, wallMat, { isWall: true });
-    this._addBox(cx - signX * 3, 3.2, outerZ, 24, 6.4, 1.0, wallMat, { isWall: true });
+  _buildGrandBoulevard(signX, signZ, wallMat, pillarMat, sandbagMat) {
+    // Enceinte extérieure fermant le boulevard (x: signX*40..signX*82, z: signZ*34..signZ*86)
+    const W = 7.4;
+    this._addBox(signX * 82, W / 2, signZ * 60, 1.0, W, 52, wallMat, { isWall: true });
+    this._addBox(signX * 61, W / 2, signZ * 86, 42, W, 1.0, wallMat, { isWall: true });
+
+    // Arches lumineuses, piliers stylisés et barricades de sacs de sable
+    const accent = signZ < 0 ? 0x38bdf8 : 0xc084fc;
+    this._buildNeonPillar(signX * 62, 0, signZ * 60, pillarMat, accent);
+    this._buildStreetLamp(signX * 52, 0, signZ * 48, accent);
+    this._buildStreetLamp(signX * 72, 0, signZ * 72, accent);
+    this._buildSandbagCover(signX * 54, 0, signZ * 68, 5.0, 0.7 * signX * signZ, sandbagMat);
   }
+
+  // ===========================================================================
+  // NOUVEAUX GRANDS DÉCORS 3D STYLISÉS & POSTES RADIO
+  // ===========================================================================
+
+  _buildRadioPost(id, label, x, y, z, rotY, metalMat, sandbagMat) {
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
+    g.rotation.y = rotY;
+
+    const oliveMat = new THREE.MeshStandardMaterial({ color: 0x2f3e2e, roughness: 0.75, metalness: 0.2 });
+    const screenMat = new THREE.MeshStandardMaterial({ color: 0x22ff88, emissive: 0x10b981, emissiveIntensity: 2.0 });
+    const amberMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, emissive: 0xf59e0b, emissiveIntensity: 1.8 });
+    const beaconMat = new THREE.MeshStandardMaterial({ color: 0x22ff88, emissive: 0x22ff88, emissiveIntensity: 2.4 });
+
+    // Table blindée de communication + sacs de sable
+    const desk = new THREE.Mesh(new THREE.BoxGeometry(2.5, 1.05, 1.25), metalMat);
+    desk.position.y = 0.525;
+    desk.castShadow = true;
+    g.add(desk);
+
+    const sbFront = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.65, 0.45), sandbagMat);
+    sbFront.position.set(0, 0.325, -0.85);
+    g.add(sbFront);
+
+    // Auvent militaire sur 4 montants acier
+    for (const [px, pz] of [[-1.3, -0.7], [1.3, -0.7], [-1.3, 0.7], [1.3, 0.7]]) {
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.8, 8), metalMat);
+      pole.position.set(px, 1.4, pz);
+      g.add(pole);
+    }
+    const canopy = new THREE.Mesh(new THREE.BoxGeometry(3.1, 0.14, 2.0), oliveMat);
+    canopy.position.set(0, 2.82, 0);
+    canopy.rotation.x = 0.08;
+    g.add(canopy);
+
+    // Émetteur-récepteur radio militaire multi-cadrans + écran oscilloscope vert + combiné
+    const radioBox = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.58, 0.65), oliveMat);
+    radioBox.position.set(-0.35, 1.34, 0);
+    const oscScreen = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.28, 0.04), screenMat);
+    oscScreen.position.set(-0.52, 1.38, 0.33);
+    const dial1 = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.06, 12), amberMat);
+    dial1.rotation.x = Math.PI / 2;
+    dial1.position.set(-0.02, 1.42, 0.33);
+    const laptop = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.38, 0.05), screenMat);
+    laptop.position.set(0.65, 1.26, 0.08);
+    laptop.rotation.x = -0.32;
+    g.add(radioBox, oscScreen, dial1, laptop);
+
+    // Panneau lumineux "POSTE RADIO — MERCENAIRES"
+    const signTex = TextureFactory.createSignTexture('POSTE RADIO', 'RECRUTER PNJ [E]', '#22ff88');
+    const sign = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.8, 0.88),
+      new THREE.MeshBasicMaterial({ map: signTex, side: THREE.DoubleSide })
+    );
+    sign.position.set(0, 3.38, 0);
+    g.add(sign);
+
+    // Mât d'antenne radio haute portée (13.5m) + parabole tournante + balise émeraude
+    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.22, 13.5, 8), metalMat);
+    mast.position.set(-1.15, 6.75, -0.55);
+    g.add(mast);
+    for (let h = 3; h <= 11; h += 2.5) {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.32 - h * 0.015, 0.025, 6, 12), metalMat);
+      ring.rotation.x = Math.PI / 2;
+      ring.position.set(-1.15, h, -0.55);
+      g.add(ring);
+    }
+
+    const dishMesh = new THREE.Group();
+    dishMesh.position.set(-1.15, 11.8, -0.55);
+    const dishCone = new THREE.Mesh(new THREE.ConeGeometry(0.65, 0.35, 14, 1, true), metalMat);
+    dishCone.rotation.x = Math.PI / 2;
+    dishMesh.add(dishCone);
+    g.add(dishMesh);
+
+    const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 8), beaconMat);
+    beacon.position.set(-1.15, 13.65, -0.55);
+    g.add(beacon);
+
+    // Anneau holographique vert au sol
+    const floorRing = new THREE.Mesh(
+      new THREE.RingGeometry(2.1, 2.45, 36),
+      new THREE.MeshBasicMaterial({ color: 0x22ff88, transparent: true, opacity: 0.65, side: THREE.DoubleSide })
+    );
+    floorRing.rotation.x = -Math.PI / 2;
+    floorRing.position.set(0, 0.03, 0.35);
+    g.add(floorRing);
+
+    const light = new THREE.PointLight(0x22ff88, 2.2, 14, 1.5);
+    light.position.set(0, 2.4, 0.6);
+    g.add(light);
+
+    this.group.add(g);
+    this.raycastMeshes.push(desk);
+    this.colliders.push({
+      minX: x - 1.5, maxX: x + 1.5,
+      minY: 0, maxY: 2.8,
+      minZ: z - 1.1, maxZ: z + 0.9,
+      isWall: true
+    });
+    this.minimapRects.push({ x: x - 1.4, z: z - 1.0, w: 2.8, d: 2.0, color: '#22ff88' });
+
+    this.radioPosts.push({
+      id,
+      label,
+      pos: new THREE.Vector3(x, y, z),
+      dishMesh,
+      floorRing
+    });
+  }
+
+  _buildCrashedHelicopter(x, y, z, rotY, metalMat) {
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
+    g.rotation.set(0.08, rotY, -0.14);
+
+    const hullMat = new THREE.MeshStandardMaterial({ color: 0x2b3629, roughness: 0.65, metalness: 0.38 });
+    const glassMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.15, metalness: 0.8, transparent: true, opacity: 0.42 });
+    const fireMat = new THREE.MeshStandardMaterial({ color: 0xff6600, emissive: 0xff3b00, emissiveIntensity: 2.2 });
+
+    // Fuselage profilé + nez vitré + poutre de queue
+    const cabin = new THREE.Mesh(new THREE.BoxGeometry(2.5, 1.9, 5.4), hullMat);
+    cabin.position.set(0, 1.15, 0);
+    cabin.castShadow = true;
+    const nose = new THREE.Mesh(new THREE.SphereGeometry(1.22, 12, 10), glassMat);
+    nose.scale.set(0.95, 0.78, 1.25);
+    nose.position.set(0, 1.0, -2.7);
+    const tailBoom = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.58, 5.6, 10), hullMat);
+    tailBoom.rotation.x = Math.PI / 2 - 0.12;
+    tailBoom.position.set(0, 1.45, 5.1);
+    const tailFin = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.8, 1.1), hullMat);
+    tailFin.position.set(0, 2.2, 7.6);
+    g.add(cabin, nose, tailBoom, tailFin);
+
+    // Rotor principal à 4 pales tordues
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.42, 0.6, 10), metalMat);
+    hub.position.set(0, 2.35, -0.2);
+    g.add(hub);
+    for (let b = 0; b < 4; b++) {
+      const blade = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.06, 0.32), metalMat);
+      blade.position.set(0, 2.55, -0.2);
+      blade.rotation.set(0.06 * (b % 2 === 0 ? 1 : -1), (b * Math.PI) / 2 + 0.3, 0.09);
+      g.add(blade);
+    }
+
+    // Braises incandescentes du moteur
+    const ember = new THREE.Mesh(new THREE.DodecahedronGeometry(0.55, 0), fireMat);
+    ember.position.set(0.8, 1.9, 0.5);
+    const fireLight = new THREE.PointLight(0xff5500, 2.6, 14, 1.6);
+    fireLight.position.set(1.2, 2.4, 0.5);
+    g.add(ember, fireLight);
+
+    this.group.add(g);
+    this.raycastMeshes.push(cabin);
+    this.colliders.push({
+      minX: x - 2.6, maxX: x + 2.6,
+      minY: 0, maxY: 2.6,
+      minZ: z - 3.6, maxZ: z + 4.4,
+      isWall: true
+    });
+    this.minimapRects.push({ x: x - 2.4, z: z - 3.4, w: 4.8, d: 7.4, color: '#4d5d43' });
+  }
+
+  _buildTeslaCoil(x, y, z, metalMat) {
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
+    const copperMat = new THREE.MeshStandardMaterial({ color: 0xd97742, roughness: 0.28, metalness: 0.88 });
+    const chromeMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.16, metalness: 0.94 });
+    const arcMat = new THREE.MeshStandardMaterial({ color: 0x00f0ff, emissive: 0x00d8ff, emissiveIntensity: 2.2 });
+
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.7, 1.2, 12), metalMat);
+    base.position.y = 0.6;
+    const coil = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.85, 5.2, 16), copperMat);
+    coil.position.y = 3.8;
+    coil.castShadow = true;
+    g.add(base, coil);
+
+    for (let r = 0; r < 3; r++) {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(1.15 - r * 0.12, 0.16, 10, 22), chromeMat);
+      ring.rotation.x = Math.PI / 2;
+      ring.position.y = 6.6 + r * 0.55;
+      g.add(ring);
+    }
+    const crown = new THREE.Mesh(new THREE.SphereGeometry(0.52, 12, 10), arcMat);
+    crown.position.y = 8.3;
+    g.add(crown);
+    this.teslaArcs.push(crown);
+
+    this.group.add(g);
+    this.raycastMeshes.push(base, coil);
+    this.colliders.push({
+      minX: x - 1.6, maxX: x + 1.6,
+      minY: 0, maxY: 8.5,
+      minZ: z - 1.6, maxZ: z + 1.6,
+      isWall: true
+    });
+    this.minimapRects.push({ x: x - 1.5, z: z - 1.5, w: 3.0, d: 3.0, color: '#0284c7' });
+  }
+
+  _buildCrystalCluster(x, y, z, scale, colorInt) {
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
+    const rockMat = new THREE.MeshStandardMaterial({ color: 0x161c26, roughness: 0.9 });
+    const crysMat = new THREE.MeshStandardMaterial({
+      color: colorInt,
+      emissive: colorInt,
+      emissiveIntensity: 1.65,
+      roughness: 0.16,
+      metalness: 0.3
+    });
+
+    const mound = new THREE.Mesh(new THREE.DodecahedronGeometry(1.8 * scale, 0), rockMat);
+    mound.scale.y = 0.55;
+    mound.position.y = 0.5 * scale;
+    g.add(mound);
+
+    const angles = [[0, 0, 0, 4.4], [0.32, 0, 0.28, 3.1], [-0.35, 0.4, -0.22, 2.9], [0.18, -0.5, -0.35, 2.5]];
+    for (const [rx, ry, rz, h] of angles) {
+      const spire = new THREE.Mesh(new THREE.ConeGeometry(0.52 * scale, h * scale, 6), crysMat);
+      spire.position.set(rx * 1.4 * scale, (h * 0.45) * scale, rz * 1.4 * scale);
+      spire.rotation.set(rx, ry, rz);
+      g.add(spire);
+    }
+
+    this.group.add(g);
+    this.colliders.push({
+      minX: x - 1.7 * scale, maxX: x + 1.7 * scale,
+      minY: 0, maxY: 4.5 * scale,
+      minZ: z - 1.7 * scale, maxZ: z + 1.7 * scale,
+      isWall: true
+    });
+    this.minimapRects.push({ x: x - 1.5 * scale, z: z - 1.5 * scale, w: 3 * scale, d: 3 * scale, color: '#10b981' });
+  }
+
+  _buildGiantRadarTower(x, y, z, metalMat) {
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
+
+    const ped = new THREE.Mesh(new THREE.CylinderGeometry(2.2, 3.0, 5.5, 12), metalMat);
+    ped.position.y = 2.75;
+    ped.castShadow = true;
+    g.add(ped);
+
+    const dishGroup = new THREE.Group();
+    dishGroup.position.y = 7.4;
+    const dishGeo = latheAlongZ(
+      [
+        [-2.2, 5.4],
+        [-1.3, 4.0],
+        [-0.5, 2.2],
+        [0.0, 0.4]
+      ],
+      20
+    );
+    const dishMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.32, metalness: 0.82, side: THREE.DoubleSide });
+    const dish = new THREE.Mesh(dishGeo, dishMat);
+    dish.rotation.x = -0.55;
+    const receiver = new THREE.Mesh(
+      new THREE.SphereGeometry(0.48, 12, 10),
+      new THREE.MeshStandardMaterial({ color: 0x00f0ff, emissive: 0x00d8ff, emissiveIntensity: 2.2 })
+    );
+    receiver.position.set(0, 1.9, -2.8);
+    dishGroup.add(dish, receiver);
+    g.add(dishGroup);
+    this.radarDish = dishGroup;
+
+    this.group.add(g);
+    this.raycastMeshes.push(ped);
+    this.colliders.push({
+      minX: x - 3.0, maxX: x + 3.0,
+      minY: 0, maxY: 9.0,
+      minZ: z - 3.0, maxZ: z + 3.0,
+      isWall: true
+    });
+    this.minimapRects.push({ x: x - 2.8, z: z - 2.8, w: 5.6, d: 5.6, color: '#38bdf8' });
+  }
+
+  _buildArmoredTrain(x, y, z, metalMat, hazardMat) {
+    // Rails métalliques traversant le hangar
+    for (const rz of [z - 1.1, z + 1.1]) {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(76, 0.14, 0.18), metalMat);
+      rail.position.set(0, 0.07, rz);
+      this.group.add(rail);
+    }
+    const locoMat = new THREE.MeshStandardMaterial({ color: 0x222c3a, roughness: 0.42, metalness: 0.72 });
+    const headlightMat = new THREE.MeshStandardMaterial({ color: 0xfff3c4, emissive: 0xfacc15, emissiveIntensity: 2.0 });
+
+    const chassis = this._addBox(x, 1.65, z, 18.0, 2.7, 3.4, locoMat, { isWall: true, minimapColor: '#475569' });
+    const turret = new THREE.Mesh(new THREE.BoxGeometry(6.5, 1.2, 2.8), hazardMat);
+    turret.position.set(x - 2.5, 3.55, z);
+    const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.2, 12), headlightMat);
+    lamp.rotation.z = Math.PI / 2;
+    lamp.position.set(x - 9.05, 2.2, z);
+    this.group.add(turret, lamp);
+    return chassis;
+  }
+
+  _buildArmoredAPC(x, y, z, rotY, metalMat) {
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
+    g.rotation.y = rotY;
+    const oliveMat = new THREE.MeshStandardMaterial({ color: 0x384634, roughness: 0.68, metalness: 0.32 });
+    const wheelMat = new THREE.MeshStandardMaterial({ color: 0x11151c, roughness: 0.9 });
+
+    const hull = new THREE.Mesh(new THREE.BoxGeometry(3.0, 1.65, 6.4), oliveMat);
+    hull.position.y = 1.25;
+    hull.castShadow = true;
+    const turret = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 1.05, 0.75, 8), metalMat);
+    turret.position.set(0, 2.45, -0.4);
+    const cannon = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 2.6, 8), metalMat);
+    cannon.rotation.x = Math.PI / 2;
+    cannon.position.set(0, 2.5, -2.0);
+    g.add(hull, turret, cannon);
+
+    for (const wz of [-2.1, 0, 2.1]) {
+      for (const wx of [-1.55, 1.55]) {
+        const w = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.58, 0.42, 12), wheelMat);
+        w.rotation.z = Math.PI / 2;
+        w.position.set(wx, 0.58, wz);
+        g.add(w);
+      }
+    }
+
+    this.group.add(g);
+    this.raycastMeshes.push(hull);
+    this.colliders.push({
+      minX: x - 2.4, maxX: x + 2.4,
+      minY: 0, maxY: 2.8,
+      minZ: z - 3.3, maxZ: z + 3.3,
+      isWall: true
+    });
+    this.minimapRects.push({ x: x - 2.2, z: z - 3.1, w: 4.4, d: 6.2, color: '#4d5d43' });
+  }
+
+  _buildArtilleryCannon(x, y, z, rotY, metalMat) {
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
+    g.rotation.y = rotY;
+
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 3.0, 0.9, 12), metalMat);
+    base.position.y = 0.45;
+    const shield = new THREE.Mesh(new THREE.BoxGeometry(3.4, 2.4, 0.45), metalMat);
+    shield.position.set(0, 1.8, -0.8);
+    shield.rotation.x = 0.28;
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.34, 8.5, 12), metalMat);
+    barrel.position.set(0, 3.6, -3.4);
+    barrel.rotation.x = Math.PI / 3;
+    g.add(base, shield, barrel);
+
+    this.group.add(g);
+    this.raycastMeshes.push(base, shield);
+    this.colliders.push({
+      minX: x - 2.8, maxX: x + 2.8,
+      minY: 0, maxY: 3.2,
+      minZ: z - 2.8, maxZ: z + 2.8,
+      isWall: true
+    });
+    this.minimapRects.push({ x: x - 2.5, z: z - 2.5, w: 5.0, d: 5.0, color: '#64748b' });
+  }
+
+  _buildCzechHedgehog(x, y, z, metalMat) {
+    const g = new THREE.Group();
+    g.position.set(x, y + 0.75, z);
+    for (const [rx, ry, rz] of [[0.6, 0, 0.6], [-0.6, 0.5, 0.4], [0.2, -0.4, -0.7]]) {
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(0.22, 2.1, 0.22), metalMat);
+      beam.rotation.set(rx, ry, rz);
+      g.add(beam);
+    }
+    this.group.add(g);
+    this.colliders.push({
+      minX: x - 0.9, maxX: x + 0.9,
+      minY: 0, maxY: 1.6,
+      minZ: z - 0.9, maxZ: z + 0.9,
+      isWall: true
+    });
+  }
+
+  _buildFusionReactorSpire(x, y, z, metalMat) {
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
+
+    const coreMat = new THREE.MeshStandardMaterial({ color: 0xe879f9, emissive: 0xc026d3, emissiveIntensity: 2.3 });
+    const goldMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.22, metalness: 0.9 });
+
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 3.8, 1.4, 16), metalMat);
+    base.position.y = 0.7;
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.1, 15, 16), coreMat);
+    beam.position.y = 8.0;
+    g.add(base, beam);
+
+    for (let i = 0; i < 3; i++) {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(2.6 + i * 0.45, 0.14, 10, 28), i % 2 === 0 ? goldMat : metalMat);
+      ring.position.y = 4.2 + i * 2.6;
+      ring.rotation.x = 0.5 * (i + 1);
+      g.add(ring);
+      this.reactorRings.push(ring);
+    }
+
+    this.group.add(g);
+    this.raycastMeshes.push(base, beam);
+    this.colliders.push({
+      minX: x - 3.4, maxX: x + 3.4,
+      minY: 0, maxY: 14,
+      minZ: z - 3.4, maxZ: z + 3.4,
+      isWall: true
+    });
+    this.minimapRects.push({ x: x - 3.2, z: z - 3.2, w: 6.4, d: 6.4, color: '#d946ef' });
+  }
+
+  _buildNeonPillar(x, y, z, pillarMat, neonHex) {
+    this._addBox(x, 3.6, z, 2.6, 7.2, 2.6, pillarMat, { isWall: true });
+    const stripMat = new THREE.MeshBasicMaterial({ color: neonHex });
+    for (const [sx, sz] of [[-1.33, 0], [1.33, 0], [0, -1.33], [0, 1.33]]) {
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.14, 6.2, 0.14), stripMat);
+      strip.position.set(x + sx, 3.6, z + sz);
+      this.group.add(strip);
+    }
+  }
+
+  _buildStreetLamp(x, y, z, glowHex) {
+    const poleMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.75, roughness: 0.35 });
+    const bulbMat = new THREE.MeshBasicMaterial({ color: glowHex });
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.10, 0.16, 5.8, 8), poleMat);
+    pole.position.set(x, 2.9, z);
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.22, 0.45), poleMat);
+    head.position.set(x, 5.85, z);
+    const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.12, 0.32), bulbMat);
+    bulb.position.set(x, 5.74, z);
+    this.group.add(pole, head, bulb);
+  }
+
+  _buildCoolantPool(x, z, w, d, colorHex) {
+    const pool = new THREE.Mesh(
+      new THREE.PlaneGeometry(w, d),
+      new THREE.MeshStandardMaterial({
+        color: colorHex,
+        emissive: colorHex,
+        emissiveIntensity: 0.85,
+        roughness: 0.12,
+        metalness: 0.4
+      })
+    );
+    pool.rotation.x = -Math.PI / 2;
+    pool.position.set(x, 0.025, z);
+    this.group.add(pool);
+    this.minimapRects.push({ x: x - w / 2, z: z - d / 2, w, d, color: '#0d9488' });
+  }
+
+  // ===========================================================================
+  // ÉLÉMENTS DE GAMEPLAY EXISTANTS (BARRICADES, PORTES, BOÎTE, PAP, PERKS)
+  // ===========================================================================
 
   _buildCornerSpawnBunker(id, zoneId, cornerX, cornerZ, inwardX, _inwardZ, wallMat, hazardMat) {
-    // Bunker 3.6 x 3.6m dans un coin de la Cour (ex: x=-18..-14.4, z=-18..-14.4)
-    const signX = Math.sign(cornerX); // -1 ou +1
+    const signX = Math.sign(cornerX);
     const signZ = Math.sign(cornerZ);
-    const innerX = cornerX - signX * 3.6;
-    const innerZ = cornerZ - signZ * 3.6;
-    // Cloison pleine sur Z
-    this._addBox(cornerX - signX * 1.8, 2.8, innerZ, 3.6, 5.6, 0.6, wallMat, { isWall: true });
-    // Fenêtre barricade sur X (entre cornerZ et innerZ)
-    const midZ = (cornerZ + innerZ) / 2;
-    this._addBox(innerX, 0.5, midZ, 0.6, 1.0, 3.6, hazardMat, { isWall: true, isWindow: true });
-    this._addBox(innerX, 4.2, midZ, 0.6, 2.8, 3.6, wallMat, { isWall: true });
+    const innerFaceX = cornerX - signX * 3.4;
+    const midZ = cornerZ - signZ * 1.8;
 
-    const dirX = -signX;
-    this._createBarricadeObject(
-      id,
-      zoneId,
-      new THREE.Vector3(innerX, 0, midZ),
-      new THREE.Vector3(cornerX - signX * 1.8, 0, midZ),
-      new THREE.Vector3(innerX + dirX * 1.8, 0, midZ),
-      dirX,
-      0,
-      'z'
-    );
+    this._addBox(cornerX - signX * 1.7, 3.6, cornerZ - signZ * 3.6, 3.6, 7.2, 0.6, wallMat, { isWall: true, minimap: false });
+    this._addBox(innerFaceX, 0.5, midZ, 0.6, 1.0, 3.6, hazardMat, { isWall: true, isWindow: true, minimap: false });
+    this._addBox(innerFaceX, 5.2, midZ, 0.6, 4.0, 3.6, wallMat, { isWall: true, minimap: false });
+
+    const barPos = new THREE.Vector3(innerFaceX, 0, midZ);
+    const outSpawn = new THREE.Vector3(cornerX - signX * 1.5, 0, midZ);
+    const inEntry = new THREE.Vector3(innerFaceX + inwardX * 1.8, 0, midZ);
+    this._createBarricadeObject(id, zoneId, barPos, outSpawn, inEntry, inwardX, 0, 'z');
   }
 
-  _buildWallBarricade(id, zoneId, wx, wz, axis, dirX, dirZ, outCoord, inCoord, wallMat, hazardMat) {
-    if (axis === 'z') {
+  _buildWallBarricade(id, zoneId, wx, wz, spanAxis, dirX, dirZ, outCoord, inCoord, wallMat, hazardMat) {
+    if (spanAxis === 'z') {
       this._addBox(wx, 0.5, wz, 1.0, 1.0, 4.0, hazardMat, { isWall: true, isWindow: true });
-      this._addBox(wx, 4.6, wz, 1.0, 3.6, 4.0, wallMat, { isWall: true });
+      this._addBox(wx, 5.3, wz, 1.0, 4.2, 4.0, wallMat, { isWall: true });
       this._createBarricadeObject(
         id,
         zoneId,
@@ -557,7 +1178,7 @@ export class ArenaMap {
       );
     } else {
       this._addBox(wx, 0.5, wz, 4.0, 1.0, 1.0, hazardMat, { isWall: true, isWindow: true });
-      this._addBox(wx, 4.6, wz, 4.0, 3.6, 1.0, wallMat, { isWall: true });
+      this._addBox(wx, 5.3, wz, 4.0, 4.2, 1.0, wallMat, { isWall: true });
       this._createBarricadeObject(
         id,
         zoneId,
@@ -572,7 +1193,6 @@ export class ArenaMap {
   }
 
   _createBarricadeObject(id, zoneId, pos, outsideSpawnPos, insideEntryPos, dirX, dirZ, spanAxis) {
-    // Collider de fenêtre pour empêcher le joueur de passer à travers même sans planches
     const w = spanAxis === 'z' ? 0.8 : 3.6;
     const d = spanAxis === 'z' ? 3.6 : 0.8;
     const winCollider = {
@@ -634,12 +1254,10 @@ export class ArenaMap {
       isWall: true,
       minimapColor: '#ef4444'
     });
-    // Bande jaune/noire sur la porte
     const stripe = new THREE.Mesh(
-      new THREE.BoxGeometry(w + 0.06, 0.35, d + 0.06),
+      new THREE.BoxGeometry(w + 0.06, 0.38, d + 0.06),
       new THREE.MeshBasicMaterial({ color: 0xf59e0b })
     );
-    stripe.position.y = 0;
     mesh.add(stripe);
 
     this.doors.push({
@@ -659,7 +1277,7 @@ export class ArenaMap {
   _buildSectorSign(x, y, z, rotY, title, sub, accentHex) {
     const tex = TextureFactory.createSignTexture(title, sub, accentHex);
     const mesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(5.4, 1.8),
+      new THREE.PlaneGeometry(6.4, 2.0),
       new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide })
     );
     mesh.position.set(x, y, z);
@@ -667,105 +1285,37 @@ export class ArenaMap {
     this.group.add(mesh);
   }
 
-  _buildMilitaryJeep(x, y, z, rotY, metalMat) {
-    const g = new THREE.Group();
-    g.position.set(x, y, z);
-    g.rotation.y = rotY;
-    const oliveMat = new THREE.MeshStandardMaterial({ color: 0x3d4a35, roughness: 0.72, metalness: 0.25 });
-    const wheelMat = new THREE.MeshStandardMaterial({ color: 0x11151c, roughness: 0.9 });
-
-    const body = new THREE.Mesh(new THREE.BoxGeometry(2.3, 1.0, 4.6), oliveMat);
-    body.position.y = 0.85;
-    body.castShadow = true;
-    g.add(body);
-
-    const hood = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.35, 1.5), oliveMat);
-    hood.position.set(0, 1.45, -1.35);
-    g.add(hood);
-
-    const cabin = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.95, 2.2), oliveMat);
-    cabin.position.set(0, 1.75, 0.45);
-    cabin.castShadow = true;
-    g.add(cabin);
-
-    for (const [wx, wz] of [[-1.15, -1.45], [1.15, -1.45], [-1.15, 1.45], [1.15, 1.45]]) {
-      const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.48, 0.36, 12), wheelMat);
-      wheel.rotation.z = Math.PI / 2;
-      wheel.position.set(wx, 0.48, wz);
-      g.add(wheel);
-    }
-
-    const beacon = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.14, 0.16, 0.22, 8),
-      new THREE.MeshStandardMaterial({ color: 0xff9d00, emissive: 0xff6600, emissiveIntensity: 1.5 })
-    );
-    beacon.position.set(0, 2.34, 0.45);
-    g.add(beacon);
-
-    this.group.add(g);
-    this.raycastMeshes.push(body, cabin);
-    this.colliders.push({
-      minX: x - 2.1, maxX: x + 2.1,
-      minY: 0, maxY: 2.3,
-      minZ: z - 2.4, maxZ: z + 2.4,
-      isWall: true
-    });
-    this.minimapRects.push({ x: x - 2.0, z: z - 2.2, w: 4.0, d: 4.4, color: '#4d5d43' });
+  _buildSandbagCover(x, _y, z, len, rotY, mat) {
+    const w = Math.abs(Math.sin(rotY)) < 0.5 ? len : 1.1;
+    const d = Math.abs(Math.sin(rotY)) < 0.5 ? 1.1 : len;
+    this._addBox(x, 0.6, z, w, 1.2, d, mat, { isWall: false, minimapColor: '#78664a' });
   }
 
-  _buildMilitaryTruck(x, y, z, metalMat) {
-    const g = new THREE.Group();
-    g.position.set(x, y, z);
-    const oliveMat = new THREE.MeshStandardMaterial({ color: 0x364131, roughness: 0.75 });
-    const cab = new THREE.Mesh(new THREE.BoxGeometry(2.8, 2.1, 2.5), oliveMat);
-    cab.position.set(-2.2, 1.45, 0);
-    cab.castShadow = true;
-    const cargo = new THREE.Mesh(new THREE.BoxGeometry(4.8, 2.5, 2.8), metalMat);
-    cargo.position.set(1.6, 1.65, 0);
-    cargo.castShadow = true;
-    g.add(cab, cargo);
-    this.group.add(g);
-    this.raycastMeshes.push(cab, cargo);
-    this.colliders.push({
-      minX: x - 3.6, maxX: x + 4.1,
-      minY: 0, maxY: 3.0,
-      minZ: z - 1.5, maxZ: z + 1.5,
-      isWall: true
-    });
-    this.minimapRects.push({ x: x - 3.6, z: z - 1.5, w: 7.7, d: 3.0, color: '#4b5563' });
-  }
-
-  _buildSandbagCover(x, y, z, len, rotY, mat) {
-    const w = rotY === 0 ? len : 1.0;
-    const d = rotY === 0 ? 1.0 : len;
-    this._addBox(x, 0.58, z, w, 1.16, d, mat, { isWall: false, minimapColor: '#78664a' });
-  }
-
-  _buildContainer(x, y, z, w, h, d, colorInt) {
-    const mat = new THREE.MeshStandardMaterial({ color: colorInt, roughness: 0.62, metalness: 0.35 });
+  _buildContainer(x, _y, z, w, h, d, colorInt) {
+    const mat = new THREE.MeshStandardMaterial({ color: colorInt, roughness: 0.6, metalness: 0.38 });
     this._addBox(x, h / 2, z, w, h, d, mat, { isWall: true, minimapColor: '#334155' });
   }
 
   _buildGenerator(x, y, z, metalMat, hazardMat) {
     const g = new THREE.Group();
     g.position.set(x, y, z);
-    const body = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.5, 3.2, 14), metalMat);
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.5, 3.4, 14), metalMat);
     body.rotation.z = Math.PI / 2;
     body.position.y = 1.6;
     body.castShadow = true;
-    const base = new THREE.Mesh(new THREE.BoxGeometry(4.0, 0.6, 3.0), hazardMat);
+    const base = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.6, 3.0), hazardMat);
     base.position.y = 0.3;
     const fan = new THREE.Mesh(
-      new THREE.BoxGeometry(0.15, 2.0, 0.35),
-      new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.8 })
+      new THREE.BoxGeometry(0.15, 2.1, 0.36),
+      new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.9 })
     );
-    fan.position.set(1.7, 1.6, 0);
+    fan.position.set(1.8, 1.6, 0);
     g.add(body, base, fan);
     this.fans.push(fan);
     this.group.add(g);
     this.raycastMeshes.push(body, base);
     this.colliders.push({
-      minX: x - 2.0, maxX: x + 2.0,
+      minX: x - 2.1, maxX: x + 2.1,
       minY: 0, maxY: 3.2,
       minZ: z - 1.5, maxZ: z + 1.5,
       isWall: true
@@ -779,49 +1329,49 @@ export class ArenaMap {
     const base = new THREE.Mesh(new THREE.CylinderGeometry(1.3, 1.45, 0.7, 12), metalMat);
     base.position.y = 0.35;
     const cap = new THREE.Mesh(new THREE.CylinderGeometry(1.35, 1.35, 0.6, 12), metalMat);
-    cap.position.y = 3.8;
+    cap.position.y = 3.9;
     const glass = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.05, 1.05, 2.9, 14),
-      new THREE.MeshStandardMaterial({ color: 0x22ff88, emissive: 0x16a34a, emissiveIntensity: 0.9, transparent: true, opacity: 0.48 })
+      new THREE.CylinderGeometry(1.05, 1.05, 3.0, 14),
+      new THREE.MeshStandardMaterial({ color: 0x22ff88, emissive: 0x16a34a, emissiveIntensity: 0.95, transparent: true, opacity: 0.48 })
     );
-    glass.position.y = 2.1;
+    glass.position.y = 2.15;
     const crystal = new THREE.Mesh(
       new THREE.OctahedronGeometry(0.65, 0),
-      new THREE.MeshStandardMaterial({ color: 0x4ade80, emissive: 0x22ff55, emissiveIntensity: 1.8 })
+      new THREE.MeshStandardMaterial({ color: 0x4ade80, emissive: 0x22ff55, emissiveIntensity: 1.9 })
     );
-    crystal.position.y = 2.1;
+    crystal.position.y = 2.15;
     g.add(base, glass, crystal, cap);
     this.group.add(g);
     this.raycastMeshes.push(base, glass, cap);
     this.colliders.push({
       minX: x - 1.35, maxX: x + 1.35,
-      minY: 0, maxY: 4.1,
+      minY: 0, maxY: 4.2,
       minZ: z - 1.35, maxZ: z + 1.35,
       isWall: true
     });
     this.minimapRects.push({ x: x - 1.35, z: z - 1.35, w: 2.7, d: 2.7, color: '#15803d' });
   }
 
-  _buildPowerSwitch(x, y, z, metalMat) {
-    const consoleMesh = this._addBox(x, 1.1, z, 1.3, 2.2, 1.6, metalMat, { isWall: true, minimapColor: '#facc15' });
+  _buildPowerSwitch(x, _y, z, metalMat) {
+    const consoleMesh = this._addBox(x, 1.15, z, 1.4, 2.3, 1.8, metalMat, { isWall: true, minimapColor: '#facc15' });
     this.powerIndicatorMat = new THREE.MeshStandardMaterial({
       color: 0xff2233,
       emissive: 0xff0000,
-      emissiveIntensity: 2.0
+      emissiveIntensity: 2.2
     });
-    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 8), this.powerIndicatorMat);
-    bulb.position.set(x + 0.55, 2.2, z);
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), this.powerIndicatorMat);
+    bulb.position.set(x + 0.6, 2.3, z);
     this.group.add(bulb);
 
     const leverPivot = new THREE.Group();
-    leverPivot.position.set(x + 0.68, 1.4, z);
-    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.9, 0.14), new THREE.MeshStandardMaterial({ color: 0xfacc15 }));
-    arm.position.y = 0.4;
-    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.42, 8), new THREE.MeshStandardMaterial({ color: 0xdc2626 }));
+    leverPivot.position.set(x + 0.74, 1.45, z);
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.95, 0.14), new THREE.MeshStandardMaterial({ color: 0xfacc15 }));
+    arm.position.y = 0.42;
+    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.46, 8), new THREE.MeshStandardMaterial({ color: 0xdc2626 }));
     handle.rotation.x = Math.PI / 2;
-    handle.position.y = 0.85;
+    handle.position.y = 0.9;
     leverPivot.add(arm, handle);
-    leverPivot.rotation.z = -0.65; // OFF
+    leverPivot.rotation.z = -0.65;
     this.group.add(leverPivot);
     this.powerLever = leverPivot;
     consoleMesh.mesh.userData.isPower = true;
@@ -830,62 +1380,60 @@ export class ArenaMap {
   _buildMysteryBox(x, y, z) {
     this.mysteryBox.pos.set(x, y, z);
     const woodMat = new THREE.MeshStandardMaterial({ map: TextureFactory.createWoodTexture(), roughness: 0.72 });
-    const trimMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, emissive: 0xb45309, emissiveIntensity: 0.7, metalness: 0.6 });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, emissive: 0xb45309, emissiveIntensity: 0.75, metalness: 0.6 });
 
-    const base = this._addBox(x, 0.48, z, 2.7, 0.96, 1.35, woodMat, { isWall: true, minimapColor: '#facc15' });
+    const base = this._addBox(x, 0.48, z, 2.8, 0.96, 1.4, woodMat, { isWall: true, minimapColor: '#facc15' });
     base.mesh.userData.isMysteryBox = true;
 
     const lidGroup = new THREE.Group();
-    lidGroup.position.set(x, 0.96, z - 0.65);
-    const lid = new THREE.Mesh(new THREE.BoxGeometry(2.74, 0.22, 1.38), woodMat);
-    lid.position.set(0, 0.11, 0.65);
-    const qMark = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.05, 0.55), trimMat);
-    qMark.position.set(0, 0.24, 0.65);
+    lidGroup.position.set(x, 0.96, z - 0.68);
+    const lid = new THREE.Mesh(new THREE.BoxGeometry(2.84, 0.22, 1.42), woodMat);
+    lid.position.set(0, 0.11, 0.68);
+    const qMark = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.05, 0.58), trimMat);
+    qMark.position.set(0, 0.24, 0.68);
     lidGroup.add(lid, qMark);
     this.group.add(lidGroup);
     this.mysteryBox.lidGroup = lidGroup;
 
-    // Faisceau lumineux vertical visible dans tout le ciel
     const beam = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.42, 0.68, 48, 12, 1, true),
+      new THREE.CylinderGeometry(0.46, 0.78, 65, 12, 1, true),
       new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.22, side: THREE.DoubleSide, depthWrite: false })
     );
-    beam.position.set(x, 24, z);
+    beam.position.set(x, 32, z);
     this.group.add(beam);
     this.mysteryBox.beamMesh = beam;
 
-    const light = new THREE.PointLight(0x38bdf8, 2.4, 14, 1.5);
-    light.position.set(x, 2.2, z);
+    const light = new THREE.PointLight(0x38bdf8, 2.6, 16, 1.5);
+    light.position.set(x, 2.3, z);
     this.group.add(light);
     this.mysteryBox.light = light;
   }
 
   _buildPackAPunch(x, y, z) {
-    this.packAPunchPos.set(x, y, z);
-    const bodyMat = new THREE.MeshStandardMaterial({ color: 0x24123b, roughness: 0.35, metalness: 0.72 });
-    const neonMat = new THREE.MeshStandardMaterial({ color: 0xd946ef, emissive: 0xa21caf, emissiveIntensity: 1.8 });
-    const goldMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, emissive: 0xca8a04, emissiveIntensity: 0.9, metalness: 0.85 });
+    this.packAPunchPos.set(x, y, z - 1.5);
+    const bodyMat = new THREE.MeshStandardMaterial({ color: 0x24123b, roughness: 0.32, metalness: 0.75 });
+    const neonMat = new THREE.MeshStandardMaterial({ color: 0xd946ef, emissive: 0xa21caf, emissiveIntensity: 1.9 });
+    const goldMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, emissive: 0xca8a04, emissiveIntensity: 0.9, metalness: 0.88 });
 
-    this._addBox(x, y + 1.35, z, 2.8, 2.7, 1.6, bodyMat, { isWall: true, minimapColor: '#d946ef' });
-    // Arche néon & bobines
-    const arch = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.28, 1.75), neonMat);
-    arch.position.set(x, y + 2.85, z);
+    this._addBox(x, y + 1.4, z, 3.0, 2.8, 1.7, bodyMat, { isWall: true, minimapColor: '#d946ef' });
+    const arch = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.3, 1.85), neonMat);
+    arch.position.set(x, y + 2.95, z);
     this.group.add(arch);
 
-    for (const rx of [-0.55, 0.55]) {
-      const roller = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.26, 0.95, 10), goldMat);
+    for (const rx of [-0.58, 0.58]) {
+      const roller = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.26, 1.0, 10), goldMat);
       roller.rotation.z = Math.PI / 2;
-      roller.position.set(x + rx, y + 1.4, z - 0.85);
+      roller.position.set(x + rx, y + 1.45, z - 0.9);
       this.group.add(roller);
       this.papRollers.push(roller);
     }
 
     this.papRing = new THREE.Mesh(
-      new THREE.RingGeometry(1.9, 2.25, 36),
-      new THREE.MeshBasicMaterial({ color: 0xd946ef, transparent: true, opacity: 0.7, side: THREE.DoubleSide })
+      new THREE.RingGeometry(2.0, 2.4, 36),
+      new THREE.MeshBasicMaterial({ color: 0xd946ef, transparent: true, opacity: 0.72, side: THREE.DoubleSide })
     );
     this.papRing.rotation.x = -Math.PI / 2;
-    this.papRing.position.set(x, y + 0.04, z - 1.5);
+    this.papRing.position.set(x, y + 0.04, z - 1.8);
     this.group.add(this.papRing);
   }
 
@@ -896,31 +1444,31 @@ export class ArenaMap {
     g.position.copy(pos);
     g.rotation.y = rotY;
 
-    const bodyMat = new THREE.MeshStandardMaterial({ color: cfg.int, roughness: 0.35, metalness: 0.55 });
-    const trimMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.25, metalness: 0.8 });
-    const screenMat = new THREE.MeshStandardMaterial({ color: cfg.int, emissive: cfg.int, emissiveIntensity: 1.5 });
+    const bodyMat = new THREE.MeshStandardMaterial({ color: cfg.int, roughness: 0.32, metalness: 0.58 });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.22, metalness: 0.85 });
+    const screenMat = new THREE.MeshStandardMaterial({ color: cfg.int, emissive: cfg.int, emissiveIntensity: 1.6 });
 
-    const body = new THREE.Mesh(new THREE.BoxGeometry(1.15, 2.45, 0.95), bodyMat);
-    body.position.y = 1.225;
+    const body = new THREE.Mesh(new THREE.BoxGeometry(1.2, 2.5, 0.98), bodyMat);
+    body.position.y = 1.25;
     body.castShadow = true;
-    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.62, 0.45, 12), trimMat);
-    cap.position.y = 2.65;
-    const screen = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.65, 0.08), screenMat);
-    screen.position.set(0, 1.85, 0.48);
-    const crest = new THREE.Mesh(new THREE.OctahedronGeometry(0.28, 0), screenMat);
-    crest.position.y = 3.15;
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 0.65, 0.45, 12), trimMat);
+    cap.position.y = 2.7;
+    const screen = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.68, 0.08), screenMat);
+    screen.position.set(0, 1.88, 0.50);
+    const crest = new THREE.Mesh(new THREE.OctahedronGeometry(0.3, 0), screenMat);
+    crest.position.y = 3.22;
     g.add(body, cap, screen, crest);
     this.group.add(g);
 
-    const light = new THREE.PointLight(cfg.int, 1.6, 10, 1.5);
-    light.position.set(pos.x, pos.y + 2.5, pos.z);
+    const light = new THREE.PointLight(cfg.int, 1.7, 11, 1.5);
+    light.position.set(pos.x, pos.y + 2.6, pos.z);
     this.group.add(light);
 
     this.raycastMeshes.push(body);
     this.colliders.push({
-      minX: pos.x - 0.65, maxX: pos.x + 0.65,
-      minY: 0, maxY: 2.8,
-      minZ: pos.z - 0.65, maxZ: pos.z + 0.65,
+      minX: pos.x - 0.68, maxX: pos.x + 0.68,
+      minY: 0, maxY: 2.85,
+      minZ: pos.z - 0.68, maxZ: pos.z + 0.68,
       isWall: true
     });
     this.minimapRects.push({ x: pos.x - 0.6, z: pos.z - 0.6, w: 1.2, d: 1.2, color: cfg.color });
@@ -928,42 +1476,65 @@ export class ArenaMap {
     this.perkMachines.push({ id: perkId, cfg, pos: pos.clone(), group: g, light, screenMat, crest });
   }
 
-  _buildWallBuy(weaponId, pos, rotY) {
+  _buildWallBuy(weaponId, pos, rotY, customCost = null) {
     const wCfg = WEAPONS[weaponId];
     if (!wCfg) return;
-    const tex = TextureFactory.createWallBuyTexture(wCfg.shortName, wCfg.wallCost);
+    const cost = customCost || wCfg.wallCost || 2000;
+    const wbGroup = new THREE.Group();
+    wbGroup.position.copy(pos);
+    wbGroup.rotation.y = rotY;
+
+    const tex = TextureFactory.createWallBuyTexture(wCfg.shortName, cost);
     const plaque = new THREE.Mesh(
-      new THREE.PlaneGeometry(2.1, 1.25),
+      new THREE.PlaneGeometry(2.2, 1.3),
       new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide })
     );
-    plaque.position.copy(pos);
-    plaque.rotation.y = rotY;
-    this.group.add(plaque);
+    wbGroup.add(plaque);
+
+    const bracketMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.82, roughness: 0.32 });
+    for (const bx of [-0.42, 0.38]) {
+      const hook = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.08, 0.16), bracketMat);
+      hook.position.set(bx, -0.06, 0.07);
+      wbGroup.add(hook);
+    }
+
+    const weapon3D = buildWorldWeaponMesh(weaponId);
+    weapon3D.scale.setScalar(1.55);
+    weapon3D.position.set(-0.18, -0.02, 0.13);
+    weapon3D.rotation.y = -Math.PI / 2;
+    wbGroup.add(weapon3D);
+
+    const wallLight = new THREE.PointLight(0x38bdf8, 0.95, 6.0, 1.6);
+    wallLight.position.set(0, 0.15, 0.55);
+    wbGroup.add(wallLight);
+
+    this.group.add(wbGroup);
     this.wallBuys.push({
       id: `wb_${weaponId}`,
       weaponId,
       name: wCfg.name,
-      cost: wCfg.wallCost,
-      ammoCost: Math.round(wCfg.wallCost * 0.5),
+      cost,
+      ammoCost: Math.round(cost * 0.5),
       pos: pos.clone()
     });
   }
 
   _buildBarrels() {
     const barrelTex = TextureFactory.createBarrelTexture();
-    const barrelMat = new THREE.MeshStandardMaterial({ map: barrelTex, roughness: 0.45, metalness: 0.3 });
+    const barrelMat = new THREE.MeshStandardMaterial({ map: barrelTex, roughness: 0.42, metalness: 0.32 });
     const barrelCoords = [
-      [-12, 0, -4], [12, 0, 4],
-      [-28, 0, -10], [-28, 0, 10],
-      [28, 0, -10], [28, 0, 10],
-      [-8, 0, -34], [8, 0, -34],
-      [-10, 0, 34], [10, 0, 34]
+      [-18, 0, -6], [18, 0, 6],
+      [-50, 0, -8], [-50, 0, 8], [-100, 0, -14], [-100, 0, 14],
+      [48, 0, -8], [48, 0, 8], [96, 0, -14], [96, 0, 14],
+      [-14, 0, -56], [14, 0, -56], [0, 0, -98],
+      [-14, 0, 56], [14, 0, 56], [0, 0, 102],
+      [-60, 0, -56], [60, 0, -56], [-60, 0, 56], [60, 0, 56]
     ];
 
     barrelCoords.forEach(([x, y, z], index) => {
-      const geo = new THREE.CylinderGeometry(0.5, 0.5, 1.35, 14);
+      const geo = new THREE.CylinderGeometry(0.52, 0.52, 1.38, 14);
       const mesh = new THREE.Mesh(geo, barrelMat.clone());
-      mesh.position.set(x, y + 0.675, z);
+      mesh.position.set(x, y + 0.69, z);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       mesh.userData = { barrelId: index };
@@ -972,7 +1543,7 @@ export class ArenaMap {
 
       this.barrels.push({
         id: index,
-        pos: new THREE.Vector3(x, y + 0.675, z),
+        pos: new THREE.Vector3(x, y + 0.69, z),
         mesh,
         hp: 40,
         alive: true,
@@ -982,65 +1553,112 @@ export class ArenaMap {
   }
 
   _buildNavGraph() {
-    // Nœuds clés par secteur et aux passages de portes pour guider les zombies sans blocage
+    // Graphe de navigation couvrant intégralement les 9 secteurs + 4 boulevards (260x260m)
     this.navNodes = [
-      { id: 'c_mid', zone: 'courtyard', pos: new THREE.Vector3(0, 0, 6), neighbors: ['c_w', 'c_e', 'c_n', 'c_s'] },
-      { id: 'c_w', zone: 'courtyard', pos: new THREE.Vector3(-13, 0, 0), neighbors: ['c_mid', 'd_w'], door: null },
-      { id: 'c_e', zone: 'courtyard', pos: new THREE.Vector3(13, 0, 0), neighbors: ['c_mid', 'd_e'], door: null },
-      { id: 'c_n', zone: 'courtyard', pos: new THREE.Vector3(0, 0, -13), neighbors: ['c_mid', 'd_n'], door: null },
-      { id: 'c_s', zone: 'courtyard', pos: new THREE.Vector3(0, 0, 13), neighbors: ['c_mid', 'd_s'], door: null },
+      // Esplanade Centrale
+      { id: 'c_mid', zone: 'courtyard', pos: new THREE.Vector3(0, 0, 10), neighbors: ['c_w', 'c_e', 'c_n', 'c_s'] },
+      { id: 'c_w', zone: 'courtyard', pos: new THREE.Vector3(-21, 0, 0), neighbors: ['c_mid', 'd_w'] },
+      { id: 'c_e', zone: 'courtyard', pos: new THREE.Vector3(21, 0, 0), neighbors: ['c_mid', 'd_e'] },
+      { id: 'c_n', zone: 'courtyard', pos: new THREE.Vector3(0, 0, -21), neighbors: ['c_mid', 'd_n'] },
+      { id: 'c_s', zone: 'courtyard', pos: new THREE.Vector3(0, 0, 21), neighbors: ['c_mid', 'd_s'] },
 
-      { id: 'd_w', zone: 'west', pos: new THREE.Vector3(-18, 0, 0), neighbors: ['c_w', 'w_mid'], door: 'door_west' },
-      { id: 'w_mid', zone: 'west', pos: new THREE.Vector3(-25, 0, 0), neighbors: ['d_w', 'w_back', 'w_nw', 'w_sw'] },
-      { id: 'w_back', zone: 'west', pos: new THREE.Vector3(-48, 0, 0), neighbors: ['w_mid'] },
-      { id: 'w_nw', zone: 'west', pos: new THREE.Vector3(-34, 0, -18), neighbors: ['w_mid', 'd_nw'] },
-      { id: 'w_sw', zone: 'west', pos: new THREE.Vector3(-34, 0, 18), neighbors: ['w_mid', 'd_sw'] },
+      // Ouest : Centrale Tesla & Mines 115
+      { id: 'd_w', zone: 'west', pos: new THREE.Vector3(-28, 0, 0), neighbors: ['c_w', 'w_mid'], door: 'door_west' },
+      { id: 'w_mid', zone: 'west', pos: new THREE.Vector3(-52, 0, 0), neighbors: ['d_w', 'w_back', 'w_nw', 'w_sw'] },
+      { id: 'w_back', zone: 'west', pos: new THREE.Vector3(-73, 0, 0), neighbors: ['w_mid', 'd_fw'] },
+      { id: 'w_nw', zone: 'west', pos: new THREE.Vector3(-58, 0, -27), neighbors: ['w_mid', 'd_nw'] },
+      { id: 'w_sw', zone: 'west', pos: new THREE.Vector3(-58, 0, 27), neighbors: ['w_mid', 'd_sw'] },
+      { id: 'd_fw', zone: 'far_west', pos: new THREE.Vector3(-82, 0, 0), neighbors: ['w_back', 'fw_mid'], door: 'door_far_west' },
+      { id: 'fw_mid', zone: 'far_west', pos: new THREE.Vector3(-98, 0, 0), neighbors: ['d_fw', 'fw_n', 'fw_s'] },
+      { id: 'fw_n', zone: 'far_west', pos: new THREE.Vector3(-114, 0, -20), neighbors: ['fw_mid'] },
+      { id: 'fw_s', zone: 'far_west', pos: new THREE.Vector3(-114, 0, 20), neighbors: ['fw_mid'] },
 
-      { id: 'd_e', zone: 'east', pos: new THREE.Vector3(18, 0, 0), neighbors: ['c_e', 'e_mid'], door: 'door_east' },
-      { id: 'e_mid', zone: 'east', pos: new THREE.Vector3(25, 0, 0), neighbors: ['d_e', 'e_back', 'e_ne', 'e_se'] },
-      { id: 'e_back', zone: 'east', pos: new THREE.Vector3(46, 0, 0), neighbors: ['e_mid'] },
-      { id: 'e_ne', zone: 'east', pos: new THREE.Vector3(34, 0, -18), neighbors: ['e_mid', 'd_ne'] },
-      { id: 'e_se', zone: 'east', pos: new THREE.Vector3(34, 0, 18), neighbors: ['e_mid', 'd_se'] },
+      // Est : Labo Cryo-115 & Observatoire Radar
+      { id: 'd_e', zone: 'east', pos: new THREE.Vector3(28, 0, 0), neighbors: ['c_e', 'e_mid'], door: 'door_east' },
+      { id: 'e_mid', zone: 'east', pos: new THREE.Vector3(52, 0, 0), neighbors: ['d_e', 'e_back', 'e_ne', 'e_se'] },
+      { id: 'e_back', zone: 'east', pos: new THREE.Vector3(73, 0, 0), neighbors: ['e_mid', 'd_fe'] },
+      { id: 'e_ne', zone: 'east', pos: new THREE.Vector3(58, 0, -27), neighbors: ['e_mid', 'd_ne'] },
+      { id: 'e_se', zone: 'east', pos: new THREE.Vector3(58, 0, 27), neighbors: ['e_mid', 'd_se'] },
+      { id: 'd_fe', zone: 'far_east', pos: new THREE.Vector3(82, 0, 0), neighbors: ['e_back', 'fe_mid'], door: 'door_far_east' },
+      { id: 'fe_mid', zone: 'far_east', pos: new THREE.Vector3(96, 0, 0), neighbors: ['d_fe', 'fe_n', 'fe_s'] },
+      { id: 'fe_n', zone: 'far_east', pos: new THREE.Vector3(114, 0, -22), neighbors: ['fe_mid'] },
+      { id: 'fe_s', zone: 'far_east', pos: new THREE.Vector3(114, 0, 22), neighbors: ['fe_mid'] },
 
-      { id: 'd_n', zone: 'north', pos: new THREE.Vector3(0, 0, -18), neighbors: ['c_n', 'n_mid'], door: 'door_north' },
-      { id: 'n_mid', zone: 'north', pos: new THREE.Vector3(0, 0, -25), neighbors: ['d_n', 'n_back', 'n_nw', 'n_ne'] },
-      { id: 'n_back', zone: 'north', pos: new THREE.Vector3(0, 0, -50), neighbors: ['n_mid'] },
-      { id: 'n_nw', zone: 'north', pos: new THREE.Vector3(-22, 0, -35), neighbors: ['n_mid', 'd_nw'] },
-      { id: 'n_ne', zone: 'north', pos: new THREE.Vector3(22, 0, -35), neighbors: ['n_mid', 'd_ne'] },
+      // Nord : Gare Blindée & Bastion d'Artillerie
+      { id: 'd_n', zone: 'north', pos: new THREE.Vector3(0, 0, -28), neighbors: ['c_n', 'n_mid'], door: 'door_north' },
+      { id: 'n_mid', zone: 'north', pos: new THREE.Vector3(0, 0, -44), neighbors: ['d_n', 'n_back', 'n_nw', 'n_ne'] },
+      { id: 'n_nw', zone: 'north', pos: new THREE.Vector3(-36, 0, -60), neighbors: ['n_mid', 'blvd_nw', 'n_back'] },
+      { id: 'n_ne', zone: 'north', pos: new THREE.Vector3(36, 0, -60), neighbors: ['n_mid', 'blvd_ne', 'n_back'] },
+      { id: 'n_back', zone: 'north', pos: new THREE.Vector3(0, 0, -80), neighbors: ['n_nw', 'n_ne', 'd_fn'] },
+      { id: 'd_fn', zone: 'far_north', pos: new THREE.Vector3(0, 0, -86), neighbors: ['n_back', 'fn_mid'], door: 'door_far_north' },
+      { id: 'fn_mid', zone: 'far_north', pos: new THREE.Vector3(0, 0, -98), neighbors: ['d_fn', 'fn_w', 'fn_e'] },
+      { id: 'fn_w', zone: 'far_north', pos: new THREE.Vector3(-42, 0, -102), neighbors: ['fn_mid'] },
+      { id: 'fn_e', zone: 'far_north', pos: new THREE.Vector3(42, 0, -102), neighbors: ['fn_mid'] },
 
-      { id: 'd_s', zone: 'south', pos: new THREE.Vector3(0, 0, 18), neighbors: ['c_s', 's_mid'], door: 'door_south' },
-      { id: 's_mid', zone: 'south', pos: new THREE.Vector3(0, 0, 26), neighbors: ['d_s', 's_back', 's_sw', 's_se'] },
-      { id: 's_back', zone: 'south', pos: new THREE.Vector3(0, 0, 50), neighbors: ['s_mid'] },
-      { id: 's_sw', zone: 'south', pos: new THREE.Vector3(-22, 0, 35), neighbors: ['s_mid', 'd_sw'] },
-      { id: 's_se', zone: 'south', pos: new THREE.Vector3(22, 0, 35), neighbors: ['s_mid', 'd_se'] },
+      // Sud : Cathédrale Réacteur & Bassin Bio-Omega
+      { id: 'd_s', zone: 'south', pos: new THREE.Vector3(0, 0, 28), neighbors: ['c_s', 's_mid'], door: 'door_south' },
+      { id: 's_mid', zone: 'south', pos: new THREE.Vector3(0, 0, 38), neighbors: ['d_s', 's_sw', 's_se'] },
+      { id: 's_sw', zone: 'south', pos: new THREE.Vector3(-32, 0, 60), neighbors: ['s_mid', 'blvd_sw', 's_back'] },
+      { id: 's_se', zone: 'south', pos: new THREE.Vector3(32, 0, 60), neighbors: ['s_mid', 'blvd_se', 's_back'] },
+      { id: 's_back', zone: 'south', pos: new THREE.Vector3(0, 0, 81), neighbors: ['s_sw', 's_se', 'd_fs'] },
+      { id: 'd_fs', zone: 'far_south', pos: new THREE.Vector3(0, 0, 86), neighbors: ['s_back', 'fs_mid'], door: 'door_far_south' },
+      { id: 'fs_mid', zone: 'far_south', pos: new THREE.Vector3(0, 0, 98), neighbors: ['d_fs', 'fs_w', 'fs_e'] },
+      { id: 'fs_w', zone: 'far_south', pos: new THREE.Vector3(-42, 0, 102), neighbors: ['fs_mid'] },
+      { id: 'fs_e', zone: 'far_south', pos: new THREE.Vector3(42, 0, 102), neighbors: ['fs_mid'] },
 
-      { id: 'd_nw', zone: 'west', pos: new THREE.Vector3(-34, 0, -22), neighbors: ['w_nw', 'n_nw'], door: 'door_nw' },
-      { id: 'd_ne', zone: 'east', pos: new THREE.Vector3(34, 0, -22), neighbors: ['e_ne', 'n_ne'], door: 'door_ne' },
-      { id: 'd_sw', zone: 'west', pos: new THREE.Vector3(-34, 0, 22), neighbors: ['w_sw', 's_sw'], door: 'door_sw' },
-      { id: 'd_se', zone: 'east', pos: new THREE.Vector3(34, 0, 22), neighbors: ['e_se', 's_se'], door: 'door_se' }
+      // Grands Boulevards d'Angle
+      { id: 'd_nw', zone: 'west', pos: new THREE.Vector3(-58, 0, -34), neighbors: ['w_nw', 'blvd_nw'], door: 'door_nw' },
+      { id: 'blvd_nw', zone: 'north', pos: new THREE.Vector3(-58, 0, -58), neighbors: ['d_nw', 'n_nw'] },
+      { id: 'd_ne', zone: 'east', pos: new THREE.Vector3(58, 0, -34), neighbors: ['e_ne', 'blvd_ne'], door: 'door_ne' },
+      { id: 'blvd_ne', zone: 'north', pos: new THREE.Vector3(58, 0, -58), neighbors: ['d_ne', 'n_ne'] },
+      { id: 'd_sw', zone: 'west', pos: new THREE.Vector3(-58, 0, 34), neighbors: ['w_sw', 'blvd_sw'], door: 'door_sw' },
+      { id: 'blvd_sw', zone: 'south', pos: new THREE.Vector3(-58, 0, 58), neighbors: ['d_sw', 's_sw'] },
+      { id: 'd_se', zone: 'east', pos: new THREE.Vector3(58, 0, 34), neighbors: ['e_se', 'blvd_se'], door: 'door_se' },
+      { id: 'blvd_se', zone: 'south', pos: new THREE.Vector3(58, 0, 58), neighbors: ['d_se', 's_se'] }
     ];
     this.navMap = new Map(this.navNodes.map((n) => [n.id, n]));
   }
 
   getZoneIdAt(x, z) {
-    if (Math.abs(x) <= 18 && Math.abs(z) <= 18) return 'courtyard';
-    if (x < -18 && Math.abs(z) <= 22) return 'west';
-    if (x > 18 && Math.abs(z) <= 22) return 'east';
-    if (z < -18) return 'north';
-    if (z > 18) return 'south';
+    if (Math.abs(x) <= 28 && Math.abs(z) <= 28) return 'courtyard';
+    if (x < -82 && Math.abs(z) <= 48) return 'far_west';
+    if (x > 82 && Math.abs(z) <= 48) return 'far_east';
+    if (z < -86 && Math.abs(x) <= 72) return 'far_north';
+    if (z > 86 && Math.abs(x) <= 72) return 'far_south';
+    if (x < -28 && Math.abs(z) <= 34) return 'west';
+    if (x > 28 && Math.abs(z) <= 34) return 'east';
+    if (z < -28) return 'north';
+    if (z > 28) return 'south';
     return 'courtyard';
   }
 
   getZoneAt(x, z) {
     const id = this.getZoneIdAt(x, z);
     const names = {
-      courtyard: 'COUR DE QUARANTAINE',
-      west: 'CENTRALE ÉLECTRIQUE',
-      east: 'LABO ÉLÉMENT 115',
-      north: 'HANGAR BLINDÉ',
-      south: 'CHAMBRE DU RÉACTEUR'
+      courtyard: 'ESPLANADE DU COMMANDEMENT',
+      west: 'CENTRALE TESLA',
+      far_west: 'MINES ÉLÉMENT 115',
+      east: 'LABO CRYO-GÉNÉTIQUE',
+      far_east: 'OBSERVATOIRE RADAR',
+      north: 'GARE & HANGAR BLINDÉ',
+      far_north: 'BASTION D\'ARTILLERIE',
+      south: 'CATHÉDRALE DU RÉACTEUR',
+      far_south: 'BASSIN BIO-OMEGA'
     };
     return names[id] || 'BASTION ZÉRO';
+  }
+
+  getNearestRadioPost(pos, maxDist = 3.9) {
+    let best = null;
+    let bestD = maxDist;
+    for (const rp of this.radioPosts) {
+      const d = rp.pos.distanceTo(pos);
+      if (d < bestD) {
+        bestD = d;
+        best = rp;
+      }
+    }
+    return best;
   }
 
   getUnlockedZones() {
@@ -1066,7 +1684,7 @@ export class ArenaMap {
   findNextWaypoint(fromPos, toPos) {
     const fromZone = this.getZoneIdAt(fromPos.x, fromPos.z);
     const toZone = this.getZoneIdAt(toPos.x, toPos.z);
-    if (fromZone === toZone && fromPos.distanceTo(toPos) < 26) {
+    if (fromZone === toZone && fromPos.distanceTo(toPos) < 28) {
       return toPos;
     }
 
@@ -1102,6 +1720,7 @@ export class ArenaMap {
       for (const nbId of node.neighbors) {
         if (visited.has(nbId)) continue;
         const nb = this.navMap.get(nbId);
+        if (!nb) continue;
         if (nb.door && closedDoors.has(nb.door)) continue;
         visited.add(nbId);
         queue.push([...path, nbId]);
@@ -1133,7 +1752,7 @@ export class ArenaMap {
       ml.light.intensity = this.powerOn ? ml.targetIntensity : 0;
     }
     for (const el of this.emergencyLights) {
-      el.light.intensity = this.powerOn ? el.baseIntensity * 0.25 : el.baseIntensity;
+      el.light.intensity = this.powerOn ? el.baseIntensity * 0.35 : el.baseIntensity;
     }
     for (const pm of this.perkMachines) {
       const active = this.powerOn || !pm.cfg.requiresPower;
@@ -1141,7 +1760,7 @@ export class ArenaMap {
       pm.screenMat.emissiveIntensity = active ? 1.6 : 0.2;
     }
     if (this.hemiLight) {
-      this.hemiLight.intensity = this.powerOn ? 1.55 : 1.15;
+      this.hemiLight.intensity = this.powerOn ? 1.65 : 1.25;
     }
   }
 
@@ -1216,7 +1835,7 @@ export class ArenaMap {
 
       if (mb.timer <= 0) {
         mb.state = 'READY';
-        mb.timer = 10.0; // 10s pour récupérer l'arme
+        mb.timer = 10.0;
       }
     } else if (mb.state === 'READY') {
       mb.timer -= dt;
@@ -1227,23 +1846,21 @@ export class ArenaMap {
       if (mb.timer <= 0) {
         this.claimMysteryBox();
       }
-    } else {
-      if (mb.lidGroup && mb.lidGroup.rotation.x > 0) {
-        mb.lidGroup.rotation.x = Math.max(0, mb.lidGroup.rotation.x - dt * 3.0);
-      }
+    } else if (mb.lidGroup && mb.lidGroup.rotation.x > 0) {
+      mb.lidGroup.rotation.x = Math.max(0, mb.lidGroup.rotation.x - dt * 3.0);
     }
   }
 
   setFogMode(isSpecial) {
     if (!this.scene.fog) return;
     if (isSpecial) {
-      this.scene.background.setHex(0x140709);
-      this.scene.fog.color.setHex(0x18090c);
-      this.scene.fog.density = 0.0145;
+      this.scene.background.setHex(0x16070a);
+      this.scene.fog.color.setHex(0x1a080d);
+      this.scene.fog.density = 0.0082;
     } else {
-      this.scene.background.setHex(0x050810);
-      this.scene.fog.color.setHex(0x050810);
-      this.scene.fog.density = 0.0085;
+      this.scene.background.setHex(0x060a14);
+      this.scene.fog.color.setHex(0x060a14);
+      this.scene.fog.density = 0.0046;
     }
   }
 
@@ -1362,9 +1979,9 @@ export class ArenaMap {
           pos.z += (dz / dist) * push;
         } else {
           const penLeft = Math.abs(pos.x - c.minX);
-          const penRight = Math.abs(c.maxX - pos.x);
+          const penRight = Math.abs(pos.x - c.maxX);
           const penTop = Math.abs(pos.z - c.minZ);
-          const penBottom = Math.abs(c.maxZ - pos.z);
+          const penBottom = Math.abs(pos.z - c.maxZ);
           const minPen = Math.min(penLeft, penRight, penTop, penBottom);
           if (minPen === penLeft) pos.x = c.minX - radius;
           else if (minPen === penRight) pos.x = c.maxX + radius;
@@ -1378,13 +1995,25 @@ export class ArenaMap {
   update(dt, elapsed) {
     if (this.armoryCrystal) {
       this.armoryCrystal.rotation.y += dt * 1.4;
-      this.armoryCrystal.position.y = 2.5 + Math.sin(elapsed * 2.5) * 0.14;
+      this.armoryCrystal.position.y = 2.6 + Math.sin(elapsed * 2.5) * 0.14;
     }
     if (this.armoryRing) {
       this.armoryRing.rotation.z += dt * 0.4;
     }
     if (this.papRing) {
       this.papRing.rotation.z -= dt * 0.9;
+    }
+    if (this.radarDish) {
+      this.radarDish.rotation.y += dt * 0.45;
+    }
+    for (let i = 0; i < this.reactorRings.length; i++) {
+      const r = this.reactorRings[i];
+      r.rotation.y += dt * (i % 2 === 0 ? 1.5 : -1.2);
+      r.rotation.z += dt * 0.7;
+    }
+    for (const rp of this.radioPosts) {
+      if (rp.dishMesh) rp.dishMesh.rotation.y += dt * 1.6;
+      if (rp.floorRing) rp.floorRing.rotation.z += dt * 0.6;
     }
     for (const r of this.papRollers) {
       r.rotation.x += dt * (this.powerOn ? 4.5 : 0.4);
@@ -1396,12 +2025,12 @@ export class ArenaMap {
       if (pm.crest) pm.crest.rotation.y += dt * 1.8;
     }
     for (let i = 0; i < this.beaconCones.length; i++) {
-      this.beaconCones[i].rotation.z = Math.sin(elapsed * 0.5 + i) * 0.25;
+      this.beaconCones[i].rotation.z = Math.sin(elapsed * 0.45 + i) * 0.28;
     }
     for (const d of this.doors) {
       if (d.open && d.animProgress < 1) {
         d.animProgress = Math.min(1, d.animProgress + dt * 2.2);
-        d.mesh.position.y = d.baseY + d.animProgress * 4.2;
+        d.mesh.position.y = d.baseY + d.animProgress * 4.5;
         if (d.animProgress >= 1) d.mesh.visible = false;
       }
     }
